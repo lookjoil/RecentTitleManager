@@ -10,10 +10,8 @@
 
 extern const u8 default_font_bin[];
 
-static const int SCREEN_W   = 400;
-static const int SCREEN_H   = 240;
-static const int FONT_SCALE = 2;
-static const int CHAR_W     = 8 * FONT_SCALE;
+static const int SCREEN_W = 400;
+static const int SCREEN_H = 240;
 
 struct Color { u8 r, g, b; };
 
@@ -50,71 +48,39 @@ void drawRect(u8* fb, int x, int y, int w, int h, Color c) {
     }
 }
 
-void drawBigChar(u8* fb, int x, int y, char ch, Color c) {
+// 1.5倍适中字体 (12x12 像素)：比原生 8x8 清晰，同时一屏能显示 11 行、每行 30 字符
+void drawMedChar(u8* fb, int x, int y, char ch, Color c) {
     const u8* glyph = default_font_bin + ((unsigned char)ch) * 8;
     for (int row = 0; row < 8; ++row) {
         u8 bits = glyph[row];
+        int dy0 = (row * 3) / 2;
+        int dy1 = ((row + 1) * 3) / 2;
+        int h = dy1 - dy0;
         for (int col = 0; col < 8; ++col) {
             if (bits & (1 << (7 - col))) {
-                drawRect(fb, x + col * FONT_SCALE, y + row * FONT_SCALE, FONT_SCALE, FONT_SCALE, c);
+                int dx0 = (col * 3) / 2;
+                int dx1 = ((col + 1) * 3) / 2;
+                drawRect(fb, x + dx0, y + dy0, dx1 - dx0, h, c);
             }
         }
     }
 }
 
-void drawBigText(u8* fb, int x, int y, const std::string& text, Color c) {
+void drawMedText(u8* fb, int x, int y, const std::string& text, Color c) {
     int curX = x;
     for (char ch : text) {
-        if (curX + CHAR_W > SCREEN_W) break;
-        drawBigChar(fb, curX, y, ch, c);
-        curX += CHAR_W;
+        if (curX + 12 > SCREEN_W) break;
+        drawMedChar(fb, curX, y, ch, c);
+        curX += 12;
     }
 }
-
-// 3DS GPU 8x8 像素块 Morton Z-Order 查表（用于解码 SMDH 24x24 彩色图标）
-static const u8 MORTON_LUT[64] = {
-    0,  1,  4,  5, 16, 17, 20, 21,
-    2,  3,  6,  7, 18, 19, 22, 23,
-    8,  9, 12, 13, 24, 25, 28, 29,
-   10, 11, 14, 15, 26, 27, 30, 31,
-   32, 33, 36, 37, 48, 49, 52, 53,
-   34, 35, 38, 39, 50, 51, 54, 55,
-   40, 41, 44, 45, 56, 57, 60, 61,
-   42, 43, 46, 47, 58, 59, 62, 63,
-};
 
 struct GameEntry {
     u64 titleId;
     std::string titleIdStr;
+    std::string productCode;
     std::string name;
-    bool hasIcon;
-    u16 icon24[24 * 24]; // 原始 RGB565 24x24 图标数据
 };
-
-// 将 24x24 RGB565 彩色图标渲染到屏幕指定坐标
-void drawGameIcon24(u8* fb, int x, int y, const u16* iconData) {
-    int offset = 0;
-    for (int by = 0; by < 24; by += 8) {
-        for (int bx = 0; bx < 24; bx += 8) {
-            for (int i = 0; i < 64; ++i) {
-                int dx = MORTON_LUT[i] & 7;
-                int dy = MORTON_LUT[i] >> 3;
-                int px = x + bx + dx;
-                int py = y + by + dy;
-                u16 rgb565 = iconData[offset++];
-                if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
-                    u8 r = ((rgb565 >> 11) & 0x1F) * 255 / 31;
-                    u8 g = ((rgb565 >> 5)  & 0x3F) * 255 / 63;
-                    u8 b = (rgb565 & 0x1F) * 255 / 31;
-                    int idx = (px * SCREEN_H + (SCREEN_H - 1 - py)) * 3;
-                    fb[idx + 0] = b;
-                    fb[idx + 1] = g;
-                    fb[idx + 2] = r;
-                }
-            }
-        }
-    }
-}
 
 std::string utf16ToAscii(const u16* src, size_t maxLen) {
     std::string out;
@@ -129,7 +95,7 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
     return out.substr(s, e - s + 1);
 }
 
-// 读取可选的 sdmc:/3ds/titles.txt 自定义名称表 (格式: 000400000018EA00=Game Name)
+// 读取可选的 sdmc:/3ds/titles.txt 自定义名称映射 (格式: 000400000018EA00=One Piece)
 std::unordered_map<std::string, std::string> loadCustomNames() {
     std::unordered_map<std::string, std::string> map;
     FILE* f = fopen("sdmc:/3ds/titles.txt", "r");
@@ -151,66 +117,66 @@ std::unordered_map<std::string, std::string> loadCustomNames() {
     return map;
 }
 
-// 同时提取 SMDH 图标与标题
-// 同时提取 SMDH 图标与标题（补全 16 字节 archData，100% 正常读取）
-void fetchSmdhInfo(GameEntry& entry, const std::unordered_map<std::string, std::string>& customNames) {
-    entry.hasIcon = false;
-    auto it = customNames.find(entry.titleIdStr);
-    if (it != customNames.end()) {
-        entry.name = it->second;
-    }
-
-    // 关键修复：ARCHIVE_SAVEDATA_AND_CONTENT 的二进制路径必须为 16 字节 (4个u32)
-    u32 archData[4] = {
-        (u32)(entry.titleId & 0xFFFFFFFF),
-        (u32)((entry.titleId >> 32) & 0xFFFFFFFF),
-        MEDIATYPE_SD,
-        0
-    };
-    FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
-
-    // 20 字节 ExeFS "icon" 路径
-    u32 fileData[5] = { 2, 0x6E6F6369, 0, 0, 0 };
-    FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
-
-    Handle fh = 0;
-    if (R_FAILED(FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePath, FS_OPEN_READ, 0))) {
-        if (entry.name.empty()) entry.name = entry.titleIdStr;
-        return;
-    }
-
-    static u8 smdh[0x36C0];
-    u32 bytesRead = 0;
-    Result res = FSFILE_Read(fh, &bytesRead, 0, smdh, sizeof(smdh));
-    FSFILE_Close(fh);
-
-    if (R_SUCCEEDED(res) && bytesRead >= 0x24C0 && memcmp(smdh, "SMDH", 4) == 0) {
-        memcpy(entry.icon24, smdh + 0x2040, sizeof(entry.icon24));
-        entry.hasIcon = true;
-
-        if (entry.name.empty()) {
-            int langs[] = { 1, 0, 2, 3, 4, 5, 11, 6 };
-            for (int l : langs) {
-                const u16* shortTitle = (const u16*)(smdh + 0x08 + l * 0x200);
-                std::string ascii = utf16ToAscii(shortTitle, 0x40);
-                if (!ascii.empty()) {
-                    entry.name = ascii;
-                    break;
-                }
-            }
-        }
-    }
-
-    if (entry.name.empty()) {
-        entry.name = entry.titleIdStr;
-    }
-}
-
-
 std::string formatTitleId(u64 tid) {
     char buf[32];
     snprintf(buf, sizeof(buf), "%016llX", (unsigned long long)tid);
     return std::string(buf);
+}
+
+// 使用标准 ARCHIVE_USER_SAVEDATA 之外的 ARCHIVE_SAVEDATA_AND_CONTENT + PATH_ASCII("/icon") 读取游戏名称
+void fetchGameTitle(GameEntry& entry, const std::unordered_map<std::string, std::string>& customNames) {
+    // 1. 先检查自定义 titles.txt
+    auto it = customNames.find(entry.titleIdStr);
+    if (it != customNames.end()) {
+        entry.name = it->second;
+        return;
+    }
+
+    // 2. 通过 AM 获取产品编号 (如 CTR-P-AREJ) 作为兜底识别标识
+    char prodCode[16] = {0};
+    if (R_SUCCEEDED(AM_GetTitleProductCode(MEDIATYPE_SD, entry.titleId, prodCode)) && prodCode[0] != 0) {
+        entry.productCode = std::string(prodCode);
+    }
+
+    // 3. 以标准 ASCII 路径 "/icon" 读取 SMDH 标题
+    u32 archData[3] = {
+        (u32)(entry.titleId & 0xFFFFFFFF),
+        (u32)((entry.titleId >> 32) & 0xFFFFFFFF),
+        MEDIATYPE_SD
+    };
+    FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
+
+    FS_Archive archive = 0;
+    if (R_SUCCEEDED(FSUSER_OpenArchive(&archive, ARCHIVE_SAVEDATA_AND_CONTENT, archPath))) {
+        Handle fh = 0;
+        if (R_SUCCEEDED(FSUSER_OpenFile(&fh, archive, fsMakePath(PATH_ASCII, "/icon"), FS_OPEN_READ, 0))) {
+            static u8 smdh[0x2010];
+            u32 bytesRead = 0;
+            if (R_SUCCEEDED(FSFILE_Read(fh, &bytesRead, 0, smdh, sizeof(smdh))) &&
+                bytesRead >= 0x2010 && memcmp(smdh, "SMDH", 4) == 0) {
+                int langs[] = { 1, 0, 2, 3, 4, 5, 11, 6 };
+                for (int l : langs) {
+                    const u16* shortTitle = (const u16*)(smdh + 0x08 + l * 0x200);
+                    std::string ascii = utf16ToAscii(shortTitle, 0x40);
+                    if (!ascii.empty()) {
+                        entry.name = ascii;
+                        break;
+                    }
+                }
+            }
+            FSFILE_Close(fh);
+        }
+        FSUSER_CloseArchive(archive);
+    }
+
+    // 4. 若为纯中文汉化版导致 SMDH 无 ASCII 字符，则显示 "[CTR-P-XXXX] 00040000..."
+    if (entry.name.empty()) {
+        if (!entry.productCode.empty()) {
+            entry.name = "[" + entry.productCode + "] " + entry.titleIdStr.substr(8);
+        } else {
+            entry.name = entry.titleIdStr;
+        }
+    }
 }
 
 std::vector<GameEntry> loadRecentGames() {
@@ -230,7 +196,7 @@ std::vector<GameEntry> loadRecentGames() {
                     GameEntry ge;
                     ge.titleId = tid;
                     ge.titleIdStr = formatTitleId(tid);
-                    fetchSmdhInfo(ge, customNames);
+                    fetchGameTitle(ge, customNames);
                     installedMap[tid] = ge;
                     installedOrder.push_back(tid);
                 }
@@ -283,69 +249,70 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
     u8* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr);
     clearScreen(fb, COL_BG);
 
-    char headerBuf[32];
-    snprintf(headerBuf, sizeof(headerBuf), "Recent Games (%d)", (int)games.size());
-    drawBigText(fb, 12, 6, headerBuf, COL_CYAN);
-    drawRect(fb, 10, 26, 380, 2, COL_GRAY);
+    // 顶部标题栏 (Y = 4)
+    char headerBuf[40];
+    snprintf(headerBuf, sizeof(headerBuf), "Recent Games (%d/%d)", games.empty() ? 0 : cursor + 1, (int)games.size());
+    drawMedText(fb, 10, 4, headerBuf, COL_CYAN);
+    drawRect(fb, 8, 19, 384, 1, COL_GRAY);
 
+    // 列表区域 (Y = 23 起，每行高 15px，同屏清晰显示 11 款游戏)
     if (games.empty()) {
-        drawBigText(fb, 20, 90, "No SD Games Found.", COL_GRAY);
+        drawMedText(fb, 20, 95, "No SD Games Found.", COL_GRAY);
     } else {
-        // 每行高度 28px（容纳 24x24 彩色游戏图标），同屏显示 5 行
-        int maxVisible = 5;
+        int maxVisible = 11;
         int startIdx = 0;
         if (cursor >= maxVisible) startIdx = cursor - maxVisible + 1;
         int endIdx = std::min((int)games.size(), startIdx + maxVisible);
 
-        int rowY = 32;
-for (int i = startIdx; i < endIdx; ++i) {
-bool isSelected = (i == cursor);
-if (isSelected) {
-drawRect(fb, 8, rowY - 2, 384, 28, confirmDelete ? COL_WARN_BG : COL_SEL_BG);
-drawBigText(fb, 10, rowY + 4, ">", COL_YELLOW);
-}
-// 绘制 24x24 游戏彩色图标 (X = 28)
-if (games[i].hasIcon) {
-drawGameIcon24(fb, 28, rowY, games[i].icon24);
-} else {
-drawRect(fb, 28, rowY, 24, 24, COL_GRAY);
-}
-// 绘制游戏标题 (X = 58，最多显示 20 个大字)
-std::string dispName = games[i].name;
-if (dispName.size() > 20) dispName = dispName.substr(0, 20);
-drawBigText(fb, 58, rowY + 4, dispName, isSelected ? COL_YELLOW : COL_WHITE);
-rowY += 28;
-}
-}
-drawRect(fb, 10, 174, 380, 2, COL_GRAY);
-if (confirmDelete && !games.empty()) {
-drawBigText(fb, 12, 180, "ID:" + games[cursor].titleIdStr, COL_YELLOW);
-drawBigText(fb, 12, 206, "[X]CONFIRM DEL  [B]Cancel", COL_RED);
+        int rowY = 23;
+        for (int i = startIdx; i < endIdx; ++i) {
+            bool isSelected = (i == cursor);
+            if (isSelected) {
+                drawRect(fb, 8, rowY - 1, 384, 14, confirmDelete ? COL_WARN_BG : COL_SEL_BG);
+                drawMedText(fb, 10, rowY, ">", COL_YELLOW);
+            }
+
+            // 每行最多显示 30 个适中字体字符
+            std::string dispName = games[i].name;
+            if (dispName.size() > 30) dispName = dispName.substr(0, 30);
+            drawMedText(fb, 26, rowY, dispName, isSelected ? COL_YELLOW : COL_WHITE);
+
+            rowY += 15;
+        }
+    }
+
+    // 底部信息与操作栏 (Y = 192 起)
+    drawRect(fb, 8, 191, 384, 1, COL_GRAY);
+
+    if (confirmDelete && !games.empty()) {
+        drawMedText(fb, 10, 196, "ID:" + games[cursor].titleIdStr, COL_YELLOW);
+drawMedText(fb, 10, 214, "[X]CONFIRM DELETE   [B]Cancel", COL_RED);
 } else {
 if (!games.empty()) {
-drawBigText(fb, 12, 180, "ID:" + games[cursor].titleIdStr, COL_GRAY);
+std::string info = "ID:" + games[cursor].titleIdStr;
+if (!games[cursor].productCode.empty()) {
+info += " (" + games[cursor].productCode + ")";
+}
+drawMedText(fb, 10, 196, info, COL_GRAY);
 }
 if (!statusMsg.empty()) {
-drawBigText(fb, 12, 206, statusMsg, COL_GREEN);
+drawMedText(fb, 10, 214, statusMsg, COL_GREEN);
 } else {
-drawBigText(fb, 12, 206, "[A]Delete  [START]Exit", COL_WHITE);
+drawMedText(fb, 10, 214, "[A]Del [L/R]Page [START]Exit", COL_WHITE);
 }
 }
 gfxFlushBuffers();
 gfxSwapBuffers();
 }
 int main(int argc, char** argv) {
-    gfxInitDefault();
-    gfxSetDoubleBuffering(GFX_TOP, true);
-
-    Result amRes = amInit();
-    auto games = R_SUCCEEDED(amRes) ? loadRecentGames() : decltype(loadRecentGames())();
-    std::string statusMsg = R_SUCCEEDED(amRes) ? "" : "amInit failed!";
-
-    int cursor = 0;
-    bool confirmDelete = false;
-    renderUI(games, cursor, confirmDelete, statusMsg);
-
+gfxInitDefault();
+gfxSetDoubleBuffering(GFX_TOP, true);
+Result amRes = amInit();
+auto games = R_SUCCEEDED(amRes) ? loadRecentGames() : decltype(loadRecentGames())();
+std::string statusMsg = R_SUCCEEDED(amRes) ? "" : "amInit failed!";
+int cursor = 0;
+bool confirmDelete = false;
+renderUI(games, cursor, confirmDelete, statusMsg);
 while (aptMainLoop()) {
 hidScanInput();
 u32 kDown = hidKeysDown();
@@ -370,6 +337,14 @@ statusMsg.clear();
 renderUI(games, cursor, confirmDelete, statusMsg);
 } else if ((kDown & KEY_DOWN) && !games.empty()) {
 cursor = (cursor + 1) % (int)games.size();
+statusMsg.clear();
+renderUI(games, cursor, confirmDelete, statusMsg);
+} else if ((kDown & KEY_L) && !games.empty()) {
+cursor = std::max(0, cursor - 11);
+statusMsg.clear();
+renderUI(games, cursor, confirmDelete, statusMsg);
+} else if ((kDown & KEY_R) && !games.empty()) {
+cursor = std::min((int)games.size() - 1, cursor + 11);
 statusMsg.clear();
 renderUI(games, cursor, confirmDelete, statusMsg);
 } else if ((kDown & KEY_A) && !games.empty()) {
