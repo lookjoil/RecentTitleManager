@@ -10,7 +10,6 @@
 
 extern const u8 default_font_bin[];
 
-// ================= 2倍大字 (16x16 像素) 直接帧缓冲渲染引擎 =================
 static const int SCREEN_W   = 400;
 static const int SCREEN_H   = 240;
 static const int FONT_SCALE = 2;
@@ -73,13 +72,11 @@ void drawBigText(u8* fb, int x, int y, const std::string& text, Color c) {
         curX += CHAR_W;
     }
 }
-// =========================================================================
 
 struct GameEntry {
     u64 titleId;
     std::string titleIdStr;
     std::string name;
-    bool recentlyPlayed;
 };
 
 std::string utf16ToAscii(const u16* src, size_t maxLen) {
@@ -106,7 +103,7 @@ std::string fetchGameName(u64 titleId) {
     };
     FS_Path archPath = { PATH_BINARY, sizeof(pathData), pathData };
 
-    static const u32 filePathData[5] = { 0, 0, 2, 0x6E6F6369, 0 }; // "icon"
+    static const u32 filePathData[5] = { 0, 0, 2, 0x6E6F6369, 0 };
     FS_Path filePath = { PATH_BINARY, sizeof(filePathData), filePathData };
 
     Handle fileHandle = 0;
@@ -145,7 +142,6 @@ std::vector<GameEntry> loadRecentGames() {
     std::unordered_map<u64, std::string> installedMap;
     std::vector<u64> installedOrder;
 
-    // 1. 获取当前 SD 卡上所有已安装的普通游戏 (00040000xxxxxxxx)
     u32 count = 0;
     if (R_SUCCEEDED(AM_GetTitleCount(MEDIATYPE_SD, &count)) && count > 0) {
         std::vector<u64> tids(count);
@@ -167,7 +163,6 @@ std::vector<GameEntry> loadRecentGames() {
 
     std::unordered_set<u64> addedSet;
 
-    // 2. 通过 PTMPLAYS_GetPlayHistory 读取系统游玩记录（原生即为按时间先后排列的事件流，倒序读取即最新游玩）
     if (R_SUCCEEDED(ptmPlaysInit())) {
         const s32 maxEvents = 1000;
         std::vector<PtmPlayEvent> events(maxEvents);
@@ -176,9 +171,10 @@ std::vector<GameEntry> loadRecentGames() {
         if (R_SUCCEEDED(PTMPLAYS_GetPlayHistory(&outEndIndex, events.data(), 0, maxEvents)) && outEndIndex > 0) {
             s32 validCount = std::min(outEndIndex, maxEvents);
             for (s32 i = validCount - 1; i >= 0; --i) {
-                u64 tid = events[i].title_id;
+                // PtmPlayEvent 结构体首字段固定为 64 位 TitleID，直接按 u64 读取兼容所有版本头文件
+                u64 tid = *(const u64*)(&events[i]);
                 if (installedMap.count(tid) && !addedSet.count(tid)) {
-                    result.push_back({ tid, formatTitleId(tid), installedMap[tid], true });
+                    result.push_back({ tid, formatTitleId(tid), installedMap[tid] });
                     addedSet.insert(tid);
                 }
             }
@@ -186,11 +182,10 @@ std::vector<GameEntry> loadRecentGames() {
         ptmPlaysExit();
     }
 
-    // 3. 将尚未在历史记录中的已安装 SD 卡游戏按安装逆序补充到列表后面
     for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
         u64 tid = installedOrder[i];
         if (!addedSet.count(tid)) {
-            result.push_back({ tid, formatTitleId(tid), installedMap[tid], false });
+            result.push_back({ tid, formatTitleId(tid), installedMap[tid] });
             addedSet.insert(tid);
         }
     }
@@ -312,11 +307,11 @@ int main(int argc, char* argv[]) {
                 renderUI(games, cursor, confirmDelete, statusMsg);
             }
         } else {
-if ((kDown & KEY_UP) && !games.empty()) {
-cursor = (cursor - 1 + (int)games.size()) % (int)games.size();
-statusMsg.clear();
-renderUI(games, cursor, confirmDelete, statusMsg);
-} else if ((kDown & KEY_DOWN) && !games.empty()) {
+            if ((kDown & KEY_UP) && !games.empty()) {
+                cursor = (cursor - 1 + (int)games.size()) % (int)games.size();
+                statusMsg.clear();
+                renderUI(games, cursor, confirmDelete, statusMsg);
+            } else if ((kDown & KEY_DOWN) && !games.empty()) {
 cursor = (cursor + 1) % (int)games.size();
 statusMsg.clear();
 renderUI(games, cursor, confirmDelete, statusMsg);
@@ -325,4 +320,12 @@ confirmDelete = true;
 statusMsg.clear();
 renderUI(games, cursor, confirmDelete, statusMsg);
 }
+}
+gspWaitForVBlank();
+}
+if (R_SUCCEEDED(amRes)) {
+amExit();
+}
+gfxExit();
+return 0;
 }
