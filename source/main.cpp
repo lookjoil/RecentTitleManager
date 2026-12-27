@@ -167,7 +167,7 @@ std::vector<GameEntry> loadRecentGames() {
 
     std::unordered_set<u64> addedSet;
 
-    // 2. 通过官方 PtmPlayEvent 与 PTMPLAYS_GetPlayHistory 读取系统游玩记录并按时间倒序排列
+    // 2. 通过 PTMPLAYS_GetPlayHistory 读取系统游玩记录（原生即为按时间先后排列的事件流，倒序读取即最新游玩）
     if (R_SUCCEEDED(ptmPlaysInit())) {
         const s32 maxEvents = 1000;
         std::vector<PtmPlayEvent> events(maxEvents);
@@ -175,14 +175,8 @@ std::vector<GameEntry> loadRecentGames() {
 
         if (R_SUCCEEDED(PTMPLAYS_GetPlayHistory(&outEndIndex, events.data(), 0, maxEvents)) && outEndIndex > 0) {
             s32 validCount = std::min(outEndIndex, maxEvents);
-            // 按时间戳 timestamp 降序排序（最近游玩过的排在最前面）
-            std::sort(events.begin(), events.begin() + validCount,
-                [](const PtmPlayEvent& a, const PtmPlayEvent& b) {
-                    return a.timestamp > b.timestamp;
-                });
-
-            for (s32 i = 0; i < validCount; ++i) {
-                u64 tid = events[i].titleId;
+            for (s32 i = validCount - 1; i >= 0; --i) {
+                u64 tid = events[i].title_id;
                 if (installedMap.count(tid) && !addedSet.count(tid)) {
                     result.push_back({ tid, formatTitleId(tid), installedMap[tid], true });
                     addedSet.insert(tid);
@@ -312,12 +306,12 @@ int main(int argc, char* argv[]) {
                 }
                 confirmDelete = false;
                 renderUI(games, cursor, confirmDelete, statusMsg);
-} else if (kDown & KEY_B) {
-confirmDelete = false;
-statusMsg = "Canceled.";
-renderUI(games, cursor, confirmDelete, statusMsg);
-}
-} else {
+            } else if (kDown & KEY_B) {
+                confirmDelete = false;
+                statusMsg = "Canceled.";
+                renderUI(games, cursor, confirmDelete, statusMsg);
+            }
+        } else {
 if ((kDown & KEY_UP) && !games.empty()) {
 cursor = (cursor - 1 + (int)games.size()) % (int)games.size();
 statusMsg.clear();
@@ -331,12 +325,4 @@ confirmDelete = true;
 statusMsg.clear();
 renderUI(games, cursor, confirmDelete, statusMsg);
 }
-}
-gspWaitForVBlank();
-}
-if (R_SUCCEEDED(amRes)) {
-amExit();
-}
-gfxExit();
-return 0;
 }
