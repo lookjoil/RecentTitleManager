@@ -302,16 +302,31 @@ renderUI(games, cursor, confirmDelete, statusMsg);
 cursor = std::min((int)games.size() - 1, cursor + 11);
 statusMsg.clear();
 renderUI(games, cursor, confirmDelete, statusMsg);
-} else if ((kDown & KEY_A) && !games.empty()) {
-// 按 A 键直接启动选中的游戏
-statusMsg = "Launching...";
-renderUI(games, cursor, confirmDelete, statusMsg);
-if (launchTitle(games[cursor].titleId, statusMsg)) {
-break;
-} else {
-renderUI(games, cursor, confirmDelete, statusMsg);
-}
-} else if ((kDown & KEY_X) && !games.empty()) {
+            } else if ((kDown & KEY_A) && !games.empty()) {
+                statusMsg = "Launching...";
+                renderUI(games, cursor, confirmDelete, statusMsg);
+                gspWaitForVBlank();
+
+                // 先释放 am 服务，防止占用句柄干扰目标游戏启动
+                if (R_SUCCEEDED(amRes)) {
+                    amExit();
+                    amRes = -1;
+                }
+
+                if (launchTitle(games[cursor].titleId, statusMsg)) {
+                    // 关键修复：绝对不要在这里 break！
+                    // 让程序继续空转等待 aptMainLoop() 接收到系统跳转信号后自然返回 false 退出
+                    while (aptMainLoop()) {
+                        gspWaitForVBlank();
+                    }
+                    break;
+                } else {
+                    // 若跳转失败，重新初始化 am 服务并显示错误
+                    amRes = amInit();
+                    renderUI(games, cursor, confirmDelete, statusMsg);
+                }
+            }
+ else if ((kDown & KEY_X) && !games.empty()) {
 // 按 X 键进入删除确认
 confirmDelete = true;
 statusMsg.clear();
