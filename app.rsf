@@ -173,7 +173,8 @@ AccessControlInfo:
    - nim:aoc
    - nwm::UDS
    - ptm:u
-   - qtm:u
+   - ptm:u
+   - qtm:play
    - soc:U
    - ssl:C
    - y2r:u
