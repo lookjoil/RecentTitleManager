@@ -181,7 +181,7 @@ std::vector<GameEntry> loadRecentGames() {
         std::vector<RawPlayHistoryItem> history(maxEntries);
         u32 actualEntries = 0;
 
-        if (R_SUCCEEDED(PTMPLAY_GetPlayHistory(maxEntries, history.data(), 0, &actualEntries)) && actualEntries > 0) {
+        if (R_SUCCEEDED(PTMPLAYS_GetPlayHistory(maxEntries, history.data(), 0, &actualEntries)) && actualEntries > 0) {
             // 按 timestamp 降序排序（最近玩过的排最前面）
             std::sort(history.begin(), history.begin() + actualEntries,
                 [](const RawPlayHistoryItem& a, const RawPlayHistoryItem& b) {
