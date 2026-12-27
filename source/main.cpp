@@ -161,14 +161,16 @@ void fetchSmdhInfo(GameEntry& entry, const std::unordered_map<std::string, std::
 
     // 标准 3DS SMDH 文件路径二进制描述 (Type=2, "icon" ASCII小端 = 0x6E6F6369)
     u32 archData[3] = {
-        MEDIATYPE_SD,
         (u32)(entry.titleId & 0xFFFFFFFF),
-        (u32)((entry.titleId >> 32) & 0xFFFFFFFF)
+        (u32)((entry.titleId >> 32) & 0xFFFFFFFF),
+        MEDIATYPE_SD
     };
     FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
 
-    u32 fileData[5] = { 0, 0, 2, 0x6E6F6369, 0 };
+    // 2 = ExeFS 分区标志，后接 16 字节对齐的文件名 "icon"
+    u32 fileData[5] = { 2, 0x6E6F6369, 0, 0, 0 };
     FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
+
 
     Handle fh = 0;
     if (R_FAILED(FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePath, FS_OPEN_READ, 0))) {
