@@ -332,17 +332,18 @@ drawBigText(fb, 12, 206, "[A]Delete  [START]Exit", COL_WHITE);
 gfxFlushBuffers();
 gfxSwapBuffers();
 }
-int main(int argc, char* argv[]) {
-gfxInitDefault();
-gfxSetDoubleBuffering(GFX_TOP, true);
-Result amRes = amInit();
-std::vector games;
-std::string statusMsg = "";
-if (R_SUCCEEDED(amRes)) games = loadRecentGames();
-else statusMsg = "amInit failed!";
-int cursor = 0;
-bool confirmDelete = false;
-renderUI(games, cursor, confirmDelete, statusMsg);
+int main(int argc, char** argv) {
+    gfxInitDefault();
+    gfxSetDoubleBuffering(GFX_TOP, true);
+
+    Result amRes = amInit();
+    auto games = R_SUCCEEDED(amRes) ? loadRecentGames() : decltype(loadRecentGames())();
+    std::string statusMsg = R_SUCCEEDED(amRes) ? "" : "amInit failed!";
+
+    int cursor = 0;
+    bool confirmDelete = false;
+    renderUI(games, cursor, confirmDelete, statusMsg);
+
 while (aptMainLoop()) {
 hidScanInput();
 u32 kDown = hidKeysDown();
