@@ -50,7 +50,6 @@ void drawRect(u8* fb, int x, int y, int w, int h, Color c) {
     }
 }
 
-// 1.5倍适中清晰字体 (12x12 像素)：一屏显示 11 行、每行最多 30 字符
 void drawMedChar(u8* fb, int x, int y, char ch, Color c) {
     const u8* glyph = default_font_bin + ((unsigned char)ch) * 8;
     for (int row = 0; row < 8; ++row) {
@@ -83,7 +82,6 @@ struct GameEntry {
     std::string name;
 };
 
-// 读取可选的 sdmc:/3ds/titles.txt 名称对照表 (格式: 000400000018EA00=One Piece)
 std::unordered_map<std::string, std::string> loadCustomNames() {
     std::unordered_map<std::string, std::string> map;
     FILE* f = fopen("sdmc:/3ds/titles.txt", "r");
@@ -159,7 +157,35 @@ std::vector<GameEntry> loadRecentGames() {
             addedSet.insert(tid);
         }
     }
+
+    // 按要求将列表整体倒序显示
+    std::reverse(result.begin(), result.end());
     return result;
+}
+
+// 直接运行选中的游戏 (通过 3DS APT 应用跳转服务)
+bool launchTitle(u64 titleId, std::string& msg) {
+    u8 param[0x300];
+    u8 hmac[0x20];
+    memset(param, 0, sizeof(param));
+    memset(hmac, 0, sizeof(hmac));
+
+    Result res = APT_PrepareToDoApplicationJump(0, titleId, MEDIATYPE_SD);
+    if (R_FAILED(res)) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "Prep Err: %08lX", res);
+        msg = std::string(buf);
+        return false;
+    }
+
+    res = APT_DoApplicationJump(param, sizeof(param), hmac);
+    if (R_FAILED(res)) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "Jump Err: %08lX", res);
+        msg = std::string(buf);
+        return false;
+    }
+    return true;
 }
 
 bool deleteTitleAndTicket(u64 titleId, std::string& msg) {
@@ -181,7 +207,7 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
     clearScreen(fb, COL_BG);
 
     char headerBuf[40];
-    snprintf(headerBuf, sizeof(headerBuf), "Recent Games (%d/%d)", games.empty() ? 0 : cursor + 1, (int)games.size());
+    snprintf(headerBuf, sizeof(headerBuf), "Games (%d/%d)", games.empty() ? 0 : cursor + 1, (int)games.size());
     drawMedText(fb, 10, 4, headerBuf, COL_CYAN);
     drawRect(fb, 8, 19, 384, 1, COL_GRAY);
 
@@ -221,7 +247,7 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
         if (!statusMsg.empty()) {
             drawMedText(fb, 10, 214, statusMsg, COL_GREEN);
         } else {
-            drawMedText(fb, 10, 214, "[A]Del [L/R]Page [START]Exit", COL_WHITE);
+            drawMedText(fb, 10, 214, "[A]Run [X]Del [L/R]Pg [START]Exit", COL_WHITE);
         }
     }
 
@@ -268,23 +294,32 @@ int main(int argc, char** argv) {
                 cursor = (cursor + 1) % (int)games.size();
                 statusMsg.clear();
                 renderUI(games, cursor, confirmDelete, statusMsg);
-            } else if ((kDown & KEY_L) && !games.empty()) {
-                cursor = std::max(0, cursor - 11);
-                statusMsg.clear();
-                renderUI(games, cursor, confirmDelete, statusMsg);
-            } else if ((kDown & KEY_R) && !games.empty()) {
-                cursor = std::min((int)games.size() - 1, cursor + 11);
-                statusMsg.clear();
-                renderUI(games, cursor, confirmDelete, statusMsg);
-            } else if ((kDown & KEY_A) && !games.empty()) {
-                confirmDelete = true;
-                statusMsg.clear();
-                renderUI(games, cursor, confirmDelete, statusMsg);
-            }
-        }
-        gspWaitForVBlank();
-    }
-
+} else if ((kDown & KEY_L) && !games.empty()) {
+cursor = std::max(0, cursor - 11);
+statusMsg.clear();
+renderUI(games, cursor, confirmDelete, statusMsg);
+} else if ((kDown & KEY_R) && !games.empty()) {
+cursor = std::min((int)games.size() - 1, cursor + 11);
+statusMsg.clear();
+renderUI(games, cursor, confirmDelete, statusMsg);
+} else if ((kDown & KEY_A) && !games.empty()) {
+// 按 A 键直接启动选中的游戏
+statusMsg = "Launching...";
+renderUI(games, cursor, confirmDelete, statusMsg);
+if (launchTitle(games[cursor].titleId, statusMsg)) {
+break;
+} else {
+renderUI(games, cursor, confirmDelete, statusMsg);
+}
+} else if ((kDown & KEY_X) && !games.empty()) {
+// 按 X 键进入删除确认
+confirmDelete = true;
+statusMsg.clear();
+renderUI(games, cursor, confirmDelete, statusMsg);
+}
+}
+gspWaitForVBlank();
+}
 if (R_SUCCEEDED(amRes)) amExit();
 gfxExit();
 return 0;
