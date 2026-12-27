@@ -53,6 +53,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Fast3DSBank-Release
+          
           path: |
             Fast3DSBank.cia
             Fast3DSBank.3dsx
