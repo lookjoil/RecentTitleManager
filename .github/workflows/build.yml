@@ -1,0 +1,58 @@
+name: Build Native Fast3DSBank CIA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare standard Makefile and 48x48 icon
+        run: |
+          if [ ! -f icon.png ]; then
+            python3 - << 'EOF'
+          import zlib, struct
+          w, h = 48, 48
+          raw = b"".join(b"\x00" + b"\x20\x60\xa0" * w for _ in range(h))
+          def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+          open("icon.png", "wb").write(png)
+          EOF
+          fi
+
+          cp /opt/devkitpro/examples/3ds/templates/application/Makefile ./Makefile
+          sed -i 's/^APP_TITLE.*/APP_TITLE := Fast3DSBank/' Makefile
+          sed -i 's/^APP_DESCRIPTION.*/APP_DESCRIPTION := Fast Native 3DSBank Slot Switcher/' Makefile
+          sed -i 's/^APP_AUTHOR.*/APP_AUTHOR := Homebrew/' Makefile
+          sed -i 's/^TARGET.*/TARGET := Fast3DSBank/' Makefile
+
+      - name: Compile Fast3DSBank.elf, SMDH and 3DSX
+        run: |
+          make
+
+      - name: Package Standalone Fast3DSBank.cia
+        run: |
+          apt-get update && apt-get install -y git build-essential
+          GH_HOST="https://github.com"
+          GH_CTR="3DSGuy/Project_CTR"
+          git clone --depth 1 "${GH_HOST}/${GH_CTR}.git" /tmp/Project_CTR
+          make -C /tmp/Project_CTR/makerom deps
+          make -C /tmp/Project_CTR/makerom
+
+          /tmp/Project_CTR/makerom/bin/makerom -f cia -o ./Fast3DSBank.cia -elf ./Fast3DSBank.elf -rsf ./app.rsf -icon ./Fast3DSBank.smdh -banner ./banner.bin
+
+      - name: Upload compiled artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fast3DSBank-Release
+          path: |
+            Fast3DSBank.cia
+            Fast3DSBank.3dsx
