@@ -140,13 +140,6 @@ std::string formatTitleId(u64 tid) {
     return std::string(buf);
 }
 
-// 3DS 系统游玩记录条目结构 (每个条目固定 24 字节: 8字节TitleID + 4字节时间戳 + 12字节附加数据)
-struct RawPlayHistoryItem {
-    u64 titleId;
-    u32 timestamp;
-    u32 unknown[3];
-};
-
 std::vector<GameEntry> loadRecentGames() {
     std::vector<GameEntry> result;
     std::unordered_map<u64, std::string> installedMap;
@@ -174,22 +167,22 @@ std::vector<GameEntry> loadRecentGames() {
 
     std::unordered_set<u64> addedSet;
 
-    // 2. 通过 ptmPlaysInit() 读取系统底层最近游玩记录并按时间戳从新到旧排序
+    // 2. 通过官方 PtmPlayEvent 与 PTMPLAYS_GetPlayHistory 读取系统游玩记录并按时间倒序排列
     if (R_SUCCEEDED(ptmPlaysInit())) {
-        // 分配缓冲区读取最多 1000 条系统近期游玩记录
-        const u32 maxEntries = 1000;
-        std::vector<RawPlayHistoryItem> history(maxEntries);
-        u32 actualEntries = 0;
+        const s32 maxEvents = 1000;
+        std::vector<PtmPlayEvent> events(maxEvents);
+        s32 outEndIndex = 0;
 
-        if (R_SUCCEEDED(PTMPLAYS_GetPlayHistory(maxEntries, history.data(), 0, &actualEntries)) && actualEntries > 0) {
-            // 按 timestamp 降序排序（最近玩过的排最前面）
-            std::sort(history.begin(), history.begin() + actualEntries,
-                [](const RawPlayHistoryItem& a, const RawPlayHistoryItem& b) {
+        if (R_SUCCEEDED(PTMPLAYS_GetPlayHistory(&outEndIndex, events.data(), 0, maxEvents)) && outEndIndex > 0) {
+            s32 validCount = std::min(outEndIndex, maxEvents);
+            // 按时间戳 timestamp 降序排序（最近游玩过的排在最前面）
+            std::sort(events.begin(), events.begin() + validCount,
+                [](const PtmPlayEvent& a, const PtmPlayEvent& b) {
                     return a.timestamp > b.timestamp;
                 });
 
-            for (u32 i = 0; i < actualEntries; ++i) {
-                u64 tid = history[i].titleId;
+            for (s32 i = 0; i < validCount; ++i) {
+                u64 tid = events[i].titleId;
                 if (installedMap.count(tid) && !addedSet.count(tid)) {
                     result.push_back({ tid, formatTitleId(tid), installedMap[tid], true });
                     addedSet.insert(tid);
@@ -199,7 +192,7 @@ std::vector<GameEntry> loadRecentGames() {
         ptmPlaysExit();
     }
 
-    // 3. 将尚未游玩过（刚安装）的其余 SD 卡游戏按最近安装逆序补充到列表后面
+    // 3. 将尚未在历史记录中的已安装 SD 卡游戏按安装逆序补充到列表后面
     for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
         u64 tid = installedOrder[i];
         if (!addedSet.count(tid)) {
@@ -315,10 +308,10 @@ int main(int argc, char* argv[]) {
                     games.erase(games.begin() + cursor);
                     if (cursor >= (int)games.size() && cursor > 0) {
                         cursor--;
-}
-}
-confirmDelete = false;
-renderUI(games, cursor, confirmDelete, statusMsg);
+                    }
+                }
+                confirmDelete = false;
+                renderUI(games, cursor, confirmDelete, statusMsg);
 } else if (kDown & KEY_B) {
 confirmDelete = false;
 statusMsg = "Canceled.";
