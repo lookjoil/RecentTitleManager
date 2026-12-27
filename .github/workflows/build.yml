@@ -1,4 +1,4 @@
-name: Build Native Fast3DSBank CIA
+name: Build Native RecentTitleManager CIA
 
 on:
   push:
@@ -29,16 +29,16 @@ jobs:
           fi
 
           cp /opt/devkitpro/examples/3ds/templates/application/Makefile ./Makefile
-          sed -i 's/^APP_TITLE.*/APP_TITLE := Fast3DSBank/' Makefile
+          sed -i 's/^APP_TITLE.*/APP_TITLE := RecentTitleManager/' Makefile
           sed -i 's/^APP_DESCRIPTION.*/APP_DESCRIPTION := Fast Native 3DSBank Slot Switcher/' Makefile
           sed -i 's/^APP_AUTHOR.*/APP_AUTHOR := Homebrew/' Makefile
-          sed -i 's/^TARGET.*/TARGET := Fast3DSBank/' Makefile
+          sed -i 's/^TARGET.*/TARGET := RecentTitleManager/' Makefile
 
-      - name: Compile Fast3DSBank.elf, SMDH and 3DSX
+      - name: Compile RecentTitleManager.elf, SMDH and 3DSX
         run: |
           make
 
-      - name: Package Standalone Fast3DSBank.cia
+      - name: Package Standalone RecentTitleManager.cia
         run: |
           apt-get update && apt-get install -y git build-essential
           GH_HOST="https://github.com"
@@ -47,13 +47,12 @@ jobs:
           make -C /tmp/Project_CTR/makerom deps
           make -C /tmp/Project_CTR/makerom
 
-          /tmp/Project_CTR/makerom/bin/makerom -f cia -o ./Fast3DSBank.cia -elf ./Fast3DSBank.elf -rsf ./app.rsf -icon ./Fast3DSBank.smdh -banner ./banner.bin
+          /tmp/Project_CTR/makerom/bin/makerom -f cia -o ./RecentTitleManager.cia -elf ./RecentTitleManager.elf -rsf ./app.rsf -icon ./RecentTitleManager.smdh -banner ./banner.bin
 
       - name: Upload compiled artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Fast3DSBank-Release
-          
+          name: RecentTitleManager-Release
           path: |
-            Fast3DSBank.cia
-            Fast3DSBank.3dsx
+            RecentTitleManager.cia
+            RecentTitleManager.3dsx
