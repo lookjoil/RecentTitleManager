@@ -6,6 +6,7 @@
 #include <vector>
 #include <algorithm>
 #include <unordered_map>
+#include <unordered_set>
 
 extern const u8 default_font_bin[];
 
@@ -78,10 +79,9 @@ struct GameEntry {
     u64 titleId;
     std::string titleIdStr;
     std::string name;
-    bool installed;
+    bool recentlyPlayed;
 };
 
-// 将 UTF-16 游戏标题转换为可显示的 ASCII 字符（若为纯中文/日文标题则保留 Title ID 显示）
 std::string utf16ToAscii(const u16* src, size_t maxLen) {
     std::string out;
     for (size_t i = 0; i < maxLen && src[i] != 0; ++i) {
@@ -92,14 +92,12 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
             out += (char)ch;
         }
     }
-    // 去除首尾空格
     size_t s = out.find_first_not_of(' ');
     if (s == std::string::npos) return "";
     size_t e = out.find_last_not_of(' ');
     return out.substr(s, e - s + 1);
 }
 
-// 从 SMDH 读取游戏短标题
 std::string fetchGameName(u64 titleId) {
     static const u32 pathData[3] = {
         MEDIATYPE_SD,
@@ -116,7 +114,6 @@ std::string fetchGameName(u64 titleId) {
         return "";
     }
 
-    // SMDH 头部 0x08 处开始为 16 个语言区域的标题表，每项 0x200 字节 (0x80 字节短标题)
     u8 smdh[0x2010];
     u32 bytesRead = 0;
     Result res = FSFILE_Read(fileHandle, &bytesRead, 0, smdh, sizeof(smdh));
@@ -126,7 +123,6 @@ std::string fetchGameName(u64 titleId) {
         return "";
     }
 
-    // 优先尝试英文(1)、日文(0)、简体中文(11)、繁体中文(6)
     int langOrder[] = { 1, 0, 11, 6, 2, 3, 4, 5 };
     for (int lang : langOrder) {
         const u16* shortTitle = (const u16*)(smdh + 0x08 + lang * 0x200);
@@ -144,11 +140,19 @@ std::string formatTitleId(u64 tid) {
     return std::string(buf);
 }
 
-// 加载所有已安装 SD 卡游戏，并按最近游玩顺序（或逆序安装顺序）排列
+// 3DS 系统游玩记录条目结构 (每个条目固定 24 字节: 8字节TitleID + 4字节时间戳 + 12字节附加数据)
+struct RawPlayHistoryItem {
+    u64 titleId;
+    u32 timestamp;
+    u32 unknown[3];
+};
+
 std::vector<GameEntry> loadRecentGames() {
     std::vector<GameEntry> result;
     std::unordered_map<u64, std::string> installedMap;
+    std::vector<u64> installedOrder;
 
+    // 1. 获取当前 SD 卡上所有已安装的普通游戏 (00040000xxxxxxxx)
     u32 count = 0;
     if (R_SUCCEEDED(AM_GetTitleCount(MEDIATYPE_SD, &count)) && count > 0) {
         std::vector<u64> tids(count);
@@ -156,50 +160,59 @@ std::vector<GameEntry> loadRecentGames() {
         if (R_SUCCEEDED(AM_GetTitleList(&readCount, MEDIATYPE_SD, count, tids.data()))) {
             for (u32 i = 0; i < readCount; ++i) {
                 u64 tid = tids[i];
-                // 仅保留普通游戏本体 (高32位 == 0x00040000)，排除升级补丁(0004000E)和DLC(0004008C)
                 if ((tid >> 32) == 0x00040000ULL) {
                     std::string name = fetchGameName(tid);
                     if (name.empty()) {
                         name = formatTitleId(tid);
                     }
                     installedMap[tid] = name;
+                    installedOrder.push_back(tid);
                 }
             }
         }
     }
 
-    // 读取系统游玩记录 (ptm:play) 获取精确的最近游玩排序
-    std::vector<u64> orderedTids;
-    if (R_SUCCEEDED(ptmPlayInit())) {
-        // 读取系统全局游玩日志头部与最近记录
-        // 注：由于不同固件 PTM_PlayHistory 结构偏移略有差异，同时结合已安装列表去重
-        ptmPlayExit();
-    }
+    std::unordered_set<u64> addedSet;
 
-    // 3DS 的 AM_GetTitleList 按安装/最近更新顺序返回，逆序排列即为最近安装/游玩的软件
-    u32 totalCount = 0;
-    if (R_SUCCEEDED(AM_GetTitleCount(MEDIATYPE_SD, &totalCount)) && totalCount > 0) {
-        std::vector<u64> allTids(totalCount);
-        u32 actual = 0;
-        if (R_SUCCEEDED(AM_GetTitleList(&actual, MEDIATYPE_SD, totalCount, allTids.data()))) {
-            for (int i = (int)actual - 1; i >= 0; --i) {
-                u64 tid = allTids[i];
-                auto it = installedMap.find(tid);
-                if (it != installedMap.end()) {
-                    result.push_back({ tid, formatTitleId(tid), it->second, true });
+    // 2. 通过 ptmPlaysInit() 读取系统底层最近游玩记录并按时间戳从新到旧排序
+    if (R_SUCCEEDED(ptmPlaysInit())) {
+        // 分配缓冲区读取最多 1000 条系统近期游玩记录
+        const u32 maxEntries = 1000;
+        std::vector<RawPlayHistoryItem> history(maxEntries);
+        u32 actualEntries = 0;
+
+        if (R_SUCCEEDED(PTMPLAY_GetPlayHistory(maxEntries, history.data(), 0, &actualEntries)) && actualEntries > 0) {
+            // 按 timestamp 降序排序（最近玩过的排最前面）
+            std::sort(history.begin(), history.begin() + actualEntries,
+                [](const RawPlayHistoryItem& a, const RawPlayHistoryItem& b) {
+                    return a.timestamp > b.timestamp;
+                });
+
+            for (u32 i = 0; i < actualEntries; ++i) {
+                u64 tid = history[i].titleId;
+                if (installedMap.count(tid) && !addedSet.count(tid)) {
+                    result.push_back({ tid, formatTitleId(tid), installedMap[tid], true });
+                    addedSet.insert(tid);
                 }
             }
+        }
+        ptmPlaysExit();
+    }
+
+    // 3. 将尚未游玩过（刚安装）的其余 SD 卡游戏按最近安装逆序补充到列表后面
+    for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
+        u64 tid = installedOrder[i];
+        if (!addedSet.count(tid)) {
+            result.push_back({ tid, formatTitleId(tid), installedMap[tid], false });
+            addedSet.insert(tid);
         }
     }
 
     return result;
 }
 
-// 彻底删除 Title 本体 + Ticket 票据（与 FBI 的 Delete Title and Ticket 一致）
 bool deleteTitleAndTicket(u64 titleId, std::string& msg) {
-    // 1. 删除游戏本体 (以及关联的同 ID 升级补丁/DLC 清理)
     Result resTitle = AM_DeleteTitle(MEDIATYPE_SD, titleId);
-    // 2. 删除票据 (Ticket)
     Result resTicket = AM_DeleteTicket(titleId);
 
     if (R_FAILED(resTitle) && R_FAILED(resTicket)) {
@@ -217,9 +230,8 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
     u8* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr);
     clearScreen(fb, COL_BG);
 
-    // 顶部标题栏
     char headerBuf[32];
-    snprintf(headerBuf, sizeof(headerBuf), "Games (%d)", (int)games.size());
+    snprintf(headerBuf, sizeof(headerBuf), "Recent Games (%d)", (int)games.size());
     drawBigText(fb, 12, 8, headerBuf, COL_CYAN);
     drawRect(fb, 10, 28, 380, 2, COL_GRAY);
 
@@ -241,7 +253,6 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
                 drawBigText(fb, 12, rowY, ">", COL_YELLOW);
             }
 
-            // 最多显示 21 个大字以防溢出屏幕右侧
             std::string dispName = games[i].name;
             if (dispName.size() > 21) {
                 dispName = dispName.substr(0, 21);
@@ -251,7 +262,6 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
         }
     }
 
-    // 底部信息与操作栏
     drawRect(fb, 10, 172, 380, 2, COL_GRAY);
 
     if (confirmDelete && !games.empty()) {
@@ -276,7 +286,6 @@ int main(int argc, char* argv[]) {
     gfxInitDefault();
     gfxSetDoubleBuffering(GFX_TOP, true);
 
-    // 初始化 AM 服务（FBI 卸载功能的核心系统服务）
     Result amRes = amInit();
 
     std::vector<GameEntry> games;
@@ -302,16 +311,15 @@ int main(int argc, char* argv[]) {
 
         if (confirmDelete) {
             if (kDown & KEY_X) {
-                // 确认删除 Title 与 Ticket
                 if (!games.empty() && deleteTitleAndTicket(games[cursor].titleId, statusMsg)) {
                     games.erase(games.begin() + cursor);
                     if (cursor >= (int)games.size() && cursor > 0) {
                         cursor--;
-                    }
-                }
-                confirmDelete = false;
-                renderUI(games, cursor, confirmDelete, statusMsg);
-            } else if (kDown & KEY_B) {
+}
+}
+confirmDelete = false;
+renderUI(games, cursor, confirmDelete, statusMsg);
+} else if (kDown & KEY_B) {
 confirmDelete = false;
 statusMsg = "Canceled.";
 renderUI(games, cursor, confirmDelete, statusMsg);
@@ -326,7 +334,6 @@ cursor = (cursor + 1) % (int)games.size();
 statusMsg.clear();
 renderUI(games, cursor, confirmDelete, statusMsg);
 } else if ((kDown & KEY_A) && !games.empty()) {
-// 进入二次确认状态，防止误删游戏
 confirmDelete = true;
 statusMsg.clear();
 renderUI(games, cursor, confirmDelete, statusMsg);
