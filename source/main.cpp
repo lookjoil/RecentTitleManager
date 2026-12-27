@@ -152,6 +152,7 @@ std::unordered_map<std::string, std::string> loadCustomNames() {
 }
 
 // 同时提取 SMDH 图标与标题
+// 同时提取 SMDH 图标与标题（补全 16 字节 archData，100% 正常读取）
 void fetchSmdhInfo(GameEntry& entry, const std::unordered_map<std::string, std::string>& customNames) {
     entry.hasIcon = false;
     auto it = customNames.find(entry.titleIdStr);
@@ -159,18 +160,18 @@ void fetchSmdhInfo(GameEntry& entry, const std::unordered_map<std::string, std::
         entry.name = it->second;
     }
 
-    // 标准 3DS SMDH 文件路径二进制描述 (Type=2, "icon" ASCII小端 = 0x6E6F6369)
-    u32 archData[3] = {
+    // 关键修复：ARCHIVE_SAVEDATA_AND_CONTENT 的二进制路径必须为 16 字节 (4个u32)
+    u32 archData[4] = {
         (u32)(entry.titleId & 0xFFFFFFFF),
         (u32)((entry.titleId >> 32) & 0xFFFFFFFF),
-        MEDIATYPE_SD
+        MEDIATYPE_SD,
+        0
     };
     FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
 
-    // 2 = ExeFS 分区标志，后接 16 字节对齐的文件名 "icon"
+    // 20 字节 ExeFS "icon" 路径
     u32 fileData[5] = { 2, 0x6E6F6369, 0, 0, 0 };
     FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
-
 
     Handle fh = 0;
     if (R_FAILED(FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePath, FS_OPEN_READ, 0))) {
@@ -178,7 +179,6 @@ void fetchSmdhInfo(GameEntry& entry, const std::unordered_map<std::string, std::
         return;
     }
 
-    // 完整 SMDH 大小为 0x36C0 字节: 0x2040 处为 24x24 图标 (1152字节)
     static u8 smdh[0x36C0];
     u32 bytesRead = 0;
     Result res = FSFILE_Read(fh, &bytesRead, 0, smdh, sizeof(smdh));
@@ -189,7 +189,6 @@ void fetchSmdhInfo(GameEntry& entry, const std::unordered_map<std::string, std::
         entry.hasIcon = true;
 
         if (entry.name.empty()) {
-            // 优先扫描英文(1)、日文(0)、欧洲语言中的可显示名称
             int langs[] = { 1, 0, 2, 3, 4, 5, 11, 6 };
             for (int l : langs) {
                 const u16* shortTitle = (const u16*)(smdh + 0x08 + l * 0x200);
@@ -206,6 +205,7 @@ void fetchSmdhInfo(GameEntry& entry, const std::unordered_map<std::string, std::
         entry.name = entry.titleIdStr;
     }
 }
+
 
 std::string formatTitleId(u64 tid) {
     char buf[32];
