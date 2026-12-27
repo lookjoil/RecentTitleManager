@@ -26,6 +26,7 @@ static const Color COL_SEL_BG  = { 40,  55,  80};
 static const Color COL_WARN_BG = { 90,  25,  25};
 
 void clearScreen(u8* fb, Color c) {
+    if (!fb) return;
     for (int i = 0; i < SCREEN_W * SCREEN_H; ++i) {
         fb[i * 3 + 0] = c.b;
         fb[i * 3 + 1] = c.g;
@@ -34,6 +35,7 @@ void clearScreen(u8* fb, Color c) {
 }
 
 void drawRect(u8* fb, int x, int y, int w, int h, Color c) {
+    if (!fb) return;
     for (int dy = 0; dy < h; ++dy) {
         int py = y + dy;
         if (py < 0 || py >= SCREEN_H) continue;
@@ -48,6 +50,7 @@ void drawRect(u8* fb, int x, int y, int w, int h, Color c) {
     }
 }
 
+// 1.5倍适中清晰字体 (12x12 像素)：一屏显示 11 行、每行最多 30 字符
 void drawMedChar(u8* fb, int x, int y, char ch, Color c) {
     const u8* glyph = default_font_bin + ((unsigned char)ch) * 8;
     for (int row = 0; row < 8; ++row) {
@@ -77,11 +80,10 @@ void drawMedText(u8* fb, int x, int y, const std::string& text, Color c) {
 struct GameEntry {
     u64 titleId;
     std::string titleIdStr;
-    std::string productCode;
     std::string name;
 };
 
-// 读取可选的 sdmc:/3ds/titles.txt 名称对照表 (格式: 000400000018EA00=One Piece Colosseum)
+// 读取可选的 sdmc:/3ds/titles.txt 名称对照表 (格式: 000400000018EA00=One Piece)
 std::unordered_map<std::string, std::string> loadCustomNames() {
     std::unordered_map<std::string, std::string> map;
     FILE* f = fopen("sdmc:/3ds/titles.txt", "r");
@@ -109,24 +111,6 @@ std::string formatTitleId(u64 tid) {
     return std::string(buf);
 }
 
-// 安全获取游戏产品编号与名称（完全不调用 FSUSER_OpenArchive，杜绝 data abort 崩溃）
-void populateGameInfo(GameEntry& entry, const std::unordered_map<std::string, std::string>& customNames) {
-    char prodCode[16] = {0};
-    if (R_SUCCEEDED(AM_GetTitleProductCode(MEDIATYPE_SD, entry.titleId, prodCode)) && prodCode[0] != 0) {
-        entry.productCode = std::string(prodCode);
-    }
-
-    auto it = customNames.find(entry.titleIdStr);
-    if (it != customNames.end()) {
-        entry.name = it->second;
-    } else if (!entry.productCode.empty()) {
-        // 显示格式: [CTR-P-AREJ] 000F6000
-        entry.name = "[" + entry.productCode + "] " + entry.titleIdStr.substr(8);
-    } else {
-        entry.name = entry.titleIdStr;
-    }
-}
-
 std::vector<GameEntry> loadRecentGames() {
     std::vector<GameEntry> result;
     auto customNames = loadCustomNames();
@@ -141,11 +125,9 @@ std::vector<GameEntry> loadRecentGames() {
             for (u32 i = 0; i < readCount; ++i) {
                 u64 tid = tids[i];
                 if ((tid >> 32) == 0x00040000ULL) {
-                    GameEntry ge;
-                    ge.titleId = tid;
-                    ge.titleIdStr = formatTitleId(tid);
-                    populateGameInfo(ge, customNames);
-                    installedMap[tid] = ge;
+                    std::string tidStr = formatTitleId(tid);
+                    std::string dispName = customNames.count(tidStr) ? customNames[tidStr] : tidStr;
+                    installedMap[tid] = { tid, tidStr, dispName };
                     installedOrder.push_back(tid);
                 }
             }
@@ -194,7 +176,8 @@ bool deleteTitleAndTicket(u64 titleId, std::string& msg) {
 }
 
 void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelete, const std::string& statusMsg) {
-    u8* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr);
+    u16 fbW = 0, fbH = 0;
+    u8* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
     clearScreen(fb, COL_BG);
 
     char headerBuf[40];
@@ -233,11 +216,7 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
         drawMedText(fb, 10, 214, "[X]CONFIRM DELETE   [B]Cancel", COL_RED);
     } else {
         if (!games.empty()) {
-            std::string info = "ID:" + games[cursor].titleIdStr;
-            if (!games[cursor].productCode.empty()) {
-                info += " (" + games[cursor].productCode + ")";
-            }
-            drawMedText(fb, 10, 196, info, COL_GRAY);
+            drawMedText(fb, 10, 196, "ID:" + games[cursor].titleIdStr, COL_GRAY);
         }
         if (!statusMsg.empty()) {
             drawMedText(fb, 10, 214, statusMsg, COL_GREEN);
@@ -287,24 +266,25 @@ int main(int argc, char** argv) {
                 renderUI(games, cursor, confirmDelete, statusMsg);
             } else if ((kDown & KEY_DOWN) && !games.empty()) {
                 cursor = (cursor + 1) % (int)games.size();
-statusMsg.clear();
-renderUI(games, cursor, confirmDelete, statusMsg);
-} else if ((kDown & KEY_L) && !games.empty()) {
-cursor = std::max(0, cursor - 11);
-statusMsg.clear();
-renderUI(games, cursor, confirmDelete, statusMsg);
-} else if ((kDown & KEY_R) && !games.empty()) {
-cursor = std::min((int)games.size() - 1, cursor + 11);
-statusMsg.clear();
-renderUI(games, cursor, confirmDelete, statusMsg);
-} else if ((kDown & KEY_A) && !games.empty()) {
-confirmDelete = true;
-statusMsg.clear();
-renderUI(games, cursor, confirmDelete, statusMsg);
-}
-}
-gspWaitForVBlank();
-}
+                statusMsg.clear();
+                renderUI(games, cursor, confirmDelete, statusMsg);
+            } else if ((kDown & KEY_L) && !games.empty()) {
+                cursor = std::max(0, cursor - 11);
+                statusMsg.clear();
+                renderUI(games, cursor, confirmDelete, statusMsg);
+            } else if ((kDown & KEY_R) && !games.empty()) {
+                cursor = std::min((int)games.size() - 1, cursor + 11);
+                statusMsg.clear();
+                renderUI(games, cursor, confirmDelete, statusMsg);
+            } else if ((kDown & KEY_A) && !games.empty()) {
+                confirmDelete = true;
+                statusMsg.clear();
+                renderUI(games, cursor, confirmDelete, statusMsg);
+            }
+        }
+        gspWaitForVBlank();
+    }
+
 if (R_SUCCEEDED(amRes)) amExit();
 gfxExit();
 return 0;
