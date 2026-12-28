@@ -141,47 +141,45 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
 
 static Result g_lastSmdhErr = 0;
 
-// 精确 16字节 archData + 12字节 fileData ({2, "icon", 0}) + ARCHIVE_SAVEDATA_AND_CONTENT
+// 直接调用 am:sys 官方系统服务命令 (0x04120082) 获取解密后的 SMDH 数据（FBI 同款核心接口，零路径报错）
+Result amGetTitleSmdh(FS_MediaType mediaType, u64 titleId, void* outSmdh, u32 smdhSize) {
+    Handle amHandle = *amGetSessionHandle();
+    u32* cmdbuf = getThreadCommandBuffer();
+
+    cmdbuf[0] = IPC_MakeHeader(0x0412, 3, 2); // 0x041200C2: GetTitleSMDH
+    cmdbuf[1] = (u32)mediaType;
+    cmdbuf[2] = (u32)(titleId & 0xFFFFFFFFULL);
+    cmdbuf[3] = (u32)((titleId >> 32) & 0xFFFFFFFFULL);
+    cmdbuf[4] = IPC_Desc_Buffer(smdhSize, IPC_BUFFER_W);
+    cmdbuf[5] = (u32)outSmdh;
+
+    Result ret = svcSendSyncRequest(amHandle);
+    if (R_FAILED(ret)) return ret;
+
+    return (Result)cmdbuf[1];
+}
+
 std::string readSmdhTitleFromSd(u64 titleId) {
-    // 1. ARCHIVE_SAVEDATA_AND_CONTENT 标准 16 字节路径: [TitleID低32位, TitleID高32位, MediaType, 0]
-    u32 archData[4] = {
-        (u32)(titleId & 0xFFFFFFFFULL),
-        (u32)((titleId >> 32) & 0xFFFFFFFFULL),
-        MEDIATYPE_SD,
-        0
-    };
-    FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
+    static u8 smdh[0x36C0];
+    memset(smdh, 0, sizeof(smdh));
 
-    // 2. ExeFS 文件标准 12 字节路径: [u32 type=2, 8字节文件名 "icon\0\0\0\0"]
-    u32 fileData[3] = { 2, 0x6E6F6369, 0 };
-    FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
-
-    Handle fh = 0;
-    Result openRes = FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePath, FS_OPEN_READ, 0);
-    if (R_SUCCEEDED(openRes)) {
-        static u8 smdh[0x2010];
-        u32 bytesRead = 0;
-        Result readRes = FSFILE_Read(fh, &bytesRead, 0, smdh, sizeof(smdh));
-        FSFILE_Close(fh);
-
-        if (R_SUCCEEDED(readRes) && bytesRead >= 0x2010 && memcmp(smdh, "SMDH", 4) == 0) {
-            g_lastSmdhErr = 0;
-            int langs[] = { 1, 0, 2, 3, 4, 5, 11, 6 };
-            for (int l : langs) {
-                const u16* shortTitle = (const u16*)(smdh + 0x08 + l * 0x200);
-                std::string ascii = utf16ToAscii(shortTitle, 0x40);
-                if (!ascii.empty()) {
-                    return ascii;
-                }
+    Result res = amGetTitleSmdh(MEDIATYPE_SD, titleId, smdh, sizeof(smdh));
+    if (R_SUCCEEDED(res) && memcmp(smdh, "SMDH", 4) == 0) {
+        g_lastSmdhErr = 0;
+        // 优先扫描英文(1)、日文(0)、欧洲语言以及简体/繁体中文中的可显示标题
+        int langs[] = { 1, 0, 2, 3, 4, 5, 11, 6 };
+        for (int l : langs) {
+            const u16* shortTitle = (const u16*)(smdh + 0x08 + l * 0x200);
+            std::string ascii = utf16ToAscii(shortTitle, 0x40);
+            if (!ascii.empty()) {
+                return ascii;
             }
-        } else {
-            g_lastSmdhErr = readRes;
         }
     } else {
-        g_lastSmdhErr = openRes;
+        g_lastSmdhErr = res;
     }
 
-    // 兜底：若为纯中文汉化无 ASCII 标题或加密种子缺失，显示 [CTR-P-XXXX]
+    // 兜底：若为纯中文汉化无 ASCII 标题，继续显示直观的 [CTR-P-XXXX] 产品代号
     char prodCode[16] = {0};
     if (R_SUCCEEDED(AM_GetTitleProductCode(MEDIATYPE_SD, titleId, prodCode)) && prodCode[0] != 0) {
         char buf[32];
@@ -191,6 +189,7 @@ std::string readSmdhTitleFromSd(u64 titleId) {
 
     return "";
 }
+
 
 
 
