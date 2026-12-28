@@ -187,14 +187,21 @@ std::vector<GameEntry> loadRecentGames() {
                                         memcpy(&w3, buf.data() + offset + 16, sizeof(u32));
                                         memcpy(&w4, buf.data() + offset + 20, sizeof(u32));
 
+                                        // 获取当前 3DS 系统时钟（osGetTime 返回自 1900-01-01 起的毫秒数，减去 100年 转为 2000-01-01 起的秒数）
+                                        u64 nowMs = osGetTime();
+                                        u32 now3dsSec = (nowMs > 3155673600000ULL)
+                                            ? (u32)((nowMs - 3155673600000ULL) / 1000ULL)
+                                            : 1600000000U;
+                                        u32 maxValidTs = now3dsSec + 86400U; // 允许最多 1 天时差，过滤掉历史误调未来年份产生的异常记录
+
                                         u32 bestTs = 0;
                                         u32 candidates[4] = { w1, w2, w3, w4 };
                                         for (u32 c : candidates) {
-                                            // 过滤合理范围的 3DS 时间戳（2010年 ~ 2050年之间的秒数，避免把游玩时长当成时间戳）
-                                            if (c > 315000000U && c < 1600000000U && c > bestTs) {
+                                            if (c > 315000000U && c <= maxValidTs && c > bestTs) {
                                                 bestTs = c;
                                             }
                                         }
+
 
                                         // 如果未匹配到大于 315000000 的时间戳，则用文件位置序号作为保底顺序
                                         if (bestTs == 0) {
