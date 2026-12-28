@@ -139,9 +139,9 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
     return out.substr(s, e - s + 1);
 }
 
-// 使用 FBI 源码标准路径读取已安装游戏的 SMDH 标题
+// 16字节 archData + 20字节 fileData 标准组合读取已安装游戏的 SMDH 标题
 std::string readSmdhTitleFromSd(u64 titleId) {
-    // 1. ARCHIVE_SAVEDATA_AND_CONTENT 标准 16 字节二进制路径: [TitleID低32位, TitleID高32位, MediaType, 0]
+    // 1. ARCHIVE_SAVEDATA_AND_CONTENT 必须是 16 字节: [TitleID低32位, TitleID高32位, MediaType, 0]
     u32 archData[4] = {
         (u32)(titleId & 0xFFFFFFFFULL),
         (u32)((titleId >> 32) & 0xFFFFFFFFULL),
@@ -150,8 +150,8 @@ std::string readSmdhTitleFromSd(u64 titleId) {
     };
     FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
 
-    // 2. ExeFS "icon" 标准 8 字节二进制路径: [u32 type=2 (ExeFS), u32 "icon" (0x6E6F6369)]
-    u32 fileData[2] = { 2, 0x6E6F6369 };
+    // 2. ExeFS "icon" 必须是 20 字节: [u32 type=2, u32 "icon"(0x6E6F6369), 0, 0, 0]
+    u32 fileData[5] = { 2, 0x6E6F6369, 0, 0, 0 };
     FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
 
     Handle fh = 0;
@@ -174,11 +174,12 @@ std::string readSmdhTitleFromSd(u64 titleId) {
         }
     }
 
-    // 若读取失败，显示短 ID 与错误码方便确认
+    // 若读取失败或纯汉字无 ASCII 标题，保留显示诊断码方便确认
     char diag[48];
     snprintf(diag, sizeof(diag), "%08lX (E:%08lX)", (unsigned long)(titleId & 0xFFFFFFFFULL), openRes);
     return std::string(diag);
 }
+
 
 std::unordered_map<std::string, std::string> loadCustomNames() {
     std::unordered_map<std::string, std::string> map;
