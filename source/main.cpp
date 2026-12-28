@@ -152,7 +152,7 @@ bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
 
     // 关键：在 libctru 中，ExeFS 低路径只有 12 字节或 20 字节，但 type=2 时文件名紧跟在 8 字节之后！
     // 同时 3DS 固件要求文件名末尾补 0 直到 20 字节：{ 2, 0, 'icon', 0, 0 }
-    static const u32 filePathData[5] = { 2, 0, 0x6E6F6369, 0, 0 };
+    static const u32 filePathData[5] = { 0, 0, 2, 0x6E6F6369, 0 };
     FS_Path filePath = { PATH_BINARY, sizeof(filePathData), filePathData };
 
     Handle fileHandle = 0;
