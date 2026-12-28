@@ -119,6 +119,10 @@ std::vector<GameEntry> loadRecentGames() {
     std::unordered_map<u64, GameEntry> installedMap;
     std::vector<u64> installedOrder;
 
+    // 获取当前正在运行的程序自身的 Title ID，自动将其从列表中排除（避免排在第一位或误删自身）
+    u64 selfTid = 0;
+    APT_GetProgramID(&selfTid);
+
     // 1. 获取当前 SD 卡上所有已安装的普通游戏 (00040000xxxxxxxx)
     u32 count = 0;
     if (R_SUCCEEDED(AM_GetTitleCount(MEDIATYPE_SD, &count)) && count > 0) {
@@ -127,6 +131,10 @@ std::vector<GameEntry> loadRecentGames() {
         if (R_SUCCEEDED(AM_GetTitleList(&readCount, MEDIATYPE_SD, count, tids.data()))) {
             for (u32 i = 0; i < readCount; ++i) {
                 u64 tid = tids[i];
+                // 跳过 RecentTitleManager 自身
+                if (tid == selfTid || tid == 0x0004000000F3DB50ULL) {
+                    continue;
+                }
                 if ((tid >> 32) == 0x00040000ULL) {
                     std::string tidStr = formatTitleId(tid);
                     std::string dispName = customNames.count(tidStr) ? customNames[tidStr] : tidStr;
@@ -136,6 +144,7 @@ std::vector<GameEntry> loadRecentGames() {
             }
         }
     }
+
 
     // 记录每款游戏“最后一次游玩的时间戳” (titleId -> 最大 timestamp)
     std::unordered_map<u64, u32> lastPlayedTime;
