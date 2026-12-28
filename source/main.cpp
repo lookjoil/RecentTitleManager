@@ -139,7 +139,7 @@ std::vector<GameEntry> loadRecentGames() {
     std::unordered_set<u64> addedSet;
     int matchedPlayCount = 0;
 
-    // 2. 读取 ptm:play 游玩历史
+    // 2. 读取 ptm:play 游玩历史，使用官方结构体成员 programId
     Result ptmRes = ptmPlaysInit();
     if (R_SUCCEEDED(ptmRes)) {
         std::vector<u64> allHistoryTids;
@@ -155,11 +155,7 @@ std::vector<GameEntry> loadRecentGames() {
             }
             s32 fetched = endIndex - startIndex;
             for (s32 i = 0; i < fetched; ++i) {
-                // 关键修复：PtmPlayEvent 中 64 位 Title ID 位于第 4 字节偏移处（跳过前 4 字节 flags）
-                const u8* rawPtr = (const u8*)(&events[i]);
-                u64 tid = 0;
-                memcpy(&tid, rawPtr + 4, sizeof(u64));
-                allHistoryTids.push_back(tid);
+                allHistoryTids.push_back(events[i].programId);
             }
             startIndex = endIndex;
             if (fetched < batchSize) {
@@ -242,7 +238,7 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
 
     char headerBuf[48];
     snprintf(headerBuf, sizeof(headerBuf), "Games (%d/%d) %s", games.empty() ? 0 : cursor + 1, (int)games.size(), g_ptmStatus.c_str());
-
+ 
 
     drawMedText(fb, 10, 4, headerBuf, COL_CYAN);
     drawRect(fb, 8, 19, 384, 1, COL_GRAY);
