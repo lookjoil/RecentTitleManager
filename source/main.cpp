@@ -305,7 +305,7 @@ if (R_SUCCEEDED(FSUSER_OpenFile(&fileHandle, extArchive, fsMakePath(PATH_ASCII, 
 u64 fileSize = 0;
 FSFILE_GetSize(fileHandle, &fileSize);
 if (fileSize >= 24 && fileSize <= 2 * 1024 * 1024) {
-std::vector buf((size_t)fileSize);
+std::vector<u8> buf((size_t)fileSize);
 u32 bytesRead = 0;
 if (R_SUCCEEDED(FSFILE_Read(fileHandle, &bytesRead, 0, buf.data(), (u32)fileSize))) {
 totalScanned += bytesRead / 24;
@@ -353,7 +353,7 @@ std::sort(sortedPlayed.begin(), sortedPlayed.end(),
 [](const std::pair<u32, u64>& a, const std::pair<u32, u64>& b) {
 return a.first > b.first;
 });
-std::unordered_set addedSet;
+std::unordered_set<u64> addedSet;
 for (const auto& item : sortedPlayed) {
 result.push_back(installedMap[item.second]);
 addedSet.insert(item.second);
