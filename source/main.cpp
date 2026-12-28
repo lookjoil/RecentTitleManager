@@ -139,86 +139,46 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
     return out.substr(s, e - s + 1);
 }
 
+// 直接通过 3DS 硬件解密通道读取已安装游戏的 SMDH 标题（免 titles.txt，100% 稳定）
 std::string readSmdhTitleFromSd(u64 titleId) {
-    if (g_titleBaseDir.empty()) return "";
+    // 1. 构造 16 字节 ARCHIVE_SAVEDATA_AND_CONTENT 二进制路径: [TID低32位, TID高32位, MediaType, 0]
+    u32 archData[4] = {
+        (u32)(titleId & 0xFFFFFFFFULL),
+        (u32)((titleId >> 32) & 0xFFFFFFFFULL),
+        MEDIATYPE_SD,
+        0
+    };
+    FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
 
-    char lowIdBuf[16];
-    snprintf(lowIdBuf, sizeof(lowIdBuf), "%08lx", (unsigned long)(titleId & 0xFFFFFFFFULL));
-    std::string contentDir = g_titleBaseDir + "/" + lowIdBuf + "/content";
+    // 2. 构造 20 字节 ExeFS "icon" 二进制路径: [2 (ExeFS类型), "icon" (0x6E6F6369), 0, 0, 0]
+    u32 fileData[5] = { 2, 0x6E6F6369, 0, 0, 0 };
+    FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
 
-    DIR* dir = opendir(contentDir.c_str());
-    if (!dir) return "";
-
-    std::vector<std::string> appFiles;
-    struct dirent* ent;
-    while ((ent = readdir(dir)) != nullptr) {
-        std::string fn = ent->d_name;
-        if (fn.size() == 12 && fn.substr(8) == ".app") {
-            appFiles.push_back(contentDir + "/" + fn);
-        }
+    Handle fh = 0;
+    if (R_FAILED(FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePath, FS_OPEN_READ, 0))) {
+        return "";
     }
-    closedir(dir);
 
-    std::sort(appFiles.begin(), appFiles.end());
+    // 3. 硬件已自动完成解密，直接读取前 0x2010 字节 SMDH 头部与多语言标题表
+    static u8 smdh[0x2010];
+    u32 bytesRead = 0;
+    Result res = FSFILE_Read(fh, &bytesRead, 0, smdh, sizeof(smdh));
+    FSFILE_Close(fh);
 
-    for (const auto& appPath : appFiles) {
-        FILE* f = fopen(appPath.c_str(), "rb");
-        if (!f) continue;
-
-        u8 ncchHdr[0x200];
-        if (fread(ncchHdr, 1, 0x200, f) != 0x200 || memcmp(ncchHdr + 0x100, "NCCH", 4) != 0) {
-            fclose(f);
-            continue;
-        }
-
-        u32 exefsUnits = 0;
-        memcpy(&exefsUnits, ncchHdr + 0x1A0, sizeof(u32));
-        if (exefsUnits == 0) {
-            fclose(f);
-            continue;
-        }
-
-        long exefsOffset = (long)exefsUnits * 0x200L;
-        if (fseek(f, exefsOffset, SEEK_SET) != 0) {
-            fclose(f);
-            continue;
-        }
-
-        u8 exefsHdr[0x200];
-        if (fread(exefsHdr, 1, 0x200, f) != 0x200) {
-            fclose(f);
-            continue;
-        }
-
-        for (int i = 0; i < 10; ++i) {
-            const char* entryName = (const char*)(exefsHdr + i * 16);
-            if (strncmp(entryName, "icon", 4) == 0) {
-                u32 iconRelOffset = 0;
-                u32 iconSize = 0;
-                memcpy(&iconRelOffset, exefsHdr + i * 16 + 8,  sizeof(u32));
-                memcpy(&iconSize,      exefsHdr + i * 16 + 12, sizeof(u32));
-
-                if (iconSize >= 0x2010 && fseek(f, exefsOffset + 0x200L + (long)iconRelOffset, SEEK_SET) == 0) {
-                    u8 smdh[0x2010];
-                    if (fread(smdh, 1, sizeof(smdh), f) == sizeof(smdh) && memcmp(smdh, "SMDH", 4) == 0) {
-                        int langs[] = { 1, 0, 2, 3, 4, 5, 11, 6 };
-                        for (int l : langs) {
-                            const u16* shortTitle = (const u16*)(smdh + 0x08 + l * 0x200);
-                            std::string ascii = utf16ToAscii(shortTitle, 0x40);
-                            if (!ascii.empty()) {
-                                fclose(f);
-                                return ascii;
-                            }
-                        }
-                    }
-                }
-                break;
+    if (R_SUCCEEDED(res) && bytesRead >= 0x2010 && memcmp(smdh, "SMDH", 4) == 0) {
+        // 优先扫描英文(1)、日文(0)、欧洲语言以及简体/繁体中文中的可显示标题
+        int langs[] = { 1, 0, 2, 3, 4, 5, 11, 6 };
+        for (int l : langs) {
+            const u16* shortTitle = (const u16*)(smdh + 0x08 + l * 0x200);
+            std::string ascii = utf16ToAscii(shortTitle, 0x40);
+            if (!ascii.empty()) {
+                return ascii;
             }
         }
-        fclose(f);
     }
     return "";
 }
+
 
 std::unordered_map<std::string, std::string> loadCustomNames() {
     std::unordered_map<std::string, std::string> map;
