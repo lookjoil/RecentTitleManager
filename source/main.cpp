@@ -82,11 +82,12 @@ struct GameEntry {
     u64 titleId;
     std::string titleIdStr;
     std::string name;
-    bool smdhResolved; // 是否已尝试提取过原生 SMDH 名称（懒加载标记）
+    bool smdhResolved;
 };
 
-// ================= 仿 FBI 原理：直接从 SD 卡 title 目录提取原生 SMDH 名称 =================
-static std::string g_titleBaseDir = ""; // 例如: "sdmc:/Nintendo 3DS/<ID0>/<ID1>/title/00040000"
+typedef std::vector<GameEntry> GameList;
+
+static std::string g_titleBaseDir = "";
 
 bool is32HexDir(const char* name) {
     if (strlen(name) != 32) return false;
@@ -98,7 +99,6 @@ bool is32HexDir(const char* name) {
     return true;
 }
 
-// 自动定位当前使用的 /Nintendo 3DS/<ID0>/<ID1>/title/00040000 路径
 void detectTitleBaseDir() {
     const char* root = "sdmc:/Nintendo 3DS";
     DIR* d0 = opendir(root);
@@ -139,7 +139,6 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
     return out.substr(s, e - s + 1);
 }
 
-// 直接解析 .app 文件中的 NCCH -> ExeFS -> icon (SMDH) 提取标题，绝不调用危险的系统 IPC
 std::string readSmdhTitleFromSd(u64 titleId) {
     if (g_titleBaseDir.empty()) return "";
 
@@ -160,7 +159,6 @@ std::string readSmdhTitleFromSd(u64 titleId) {
     }
     closedir(dir);
 
-    // 按文件名排序，主程序 .app 通常是编号最小的那一个 (如 00000000.app)
     std::sort(appFiles.begin(), appFiles.end());
 
     for (const auto& appPath : appFiles) {
@@ -173,7 +171,6 @@ std::string readSmdhTitleFromSd(u64 titleId) {
             continue;
         }
 
-        // NCCH 偏移 0x1A0 处为 ExeFS 偏移（单位：媒体单元 0x200 字节）
         u32 exefsUnits = 0;
         memcpy(&exefsUnits, ncchHdr + 0x1A0, sizeof(u32));
         if (exefsUnits == 0) {
@@ -187,7 +184,6 @@ std::string readSmdhTitleFromSd(u64 titleId) {
             continue;
         }
 
-        // 读取 ExeFS 文件表头 (0x200 字节，最多 10 个条目，每条 16 字节)
         u8 exefsHdr[0x200];
         if (fread(exefsHdr, 1, 0x200, f) != 0x200) {
             fclose(f);
@@ -205,7 +201,6 @@ std::string readSmdhTitleFromSd(u64 titleId) {
                 if (iconSize >= 0x2010 && fseek(f, exefsOffset + 0x200L + (long)iconRelOffset, SEEK_SET) == 0) {
                     u8 smdh[0x2010];
                     if (fread(smdh, 1, sizeof(smdh), f) == sizeof(smdh) && memcmp(smdh, "SMDH", 4) == 0) {
-                        // 优先尝试英文(1)、日文(0)、欧洲语言以及简体/繁体中文中的可显示标题
                         int langs[] = { 1, 0, 2, 3, 4, 5, 11, 6 };
                         for (int l : langs) {
                             const u16* shortTitle = (const u16*)(smdh + 0x08 + l * 0x200);
@@ -224,7 +219,6 @@ std::string readSmdhTitleFromSd(u64 titleId) {
     }
     return "";
 }
-// =========================================================================================
 
 std::unordered_map<std::string, std::string> loadCustomNames() {
     std::unordered_map<std::string, std::string> map;
@@ -255,8 +249,8 @@ std::string formatTitleId(u64 tid) {
 
 static std::string g_ptmStatus = "";
 
-std::vector<GameEntry> loadRecentGames() {
-    std::vector<GameEntry> result;
+GameList loadRecentGames() {
+    GameList result;
     detectTitleBaseDir();
     auto customNames = loadCustomNames();
     std::unordered_map<u64, GameEntry> installedMap;
@@ -294,17 +288,18 @@ std::vector<GameEntry> loadRecentGames() {
     Result archRes = FSUSER_OpenArchive(&extArchive, ARCHIVE_SHARED_EXTDATA, archPath);
     if (R_SUCCEEDED(archRes)) {
         Handle dirHandle = 0;
-if (R_SUCCEEDED(FSUSER_OpenDirectory(&dirHandle, extArchive, fsMakePath(PATH_ASCII, "/")))) {
-FS_DirectoryEntry entries[16];
-u32 entriesRead = 0;
-while (R_SUCCEEDED(FSDIR_Read(dirHandle, &entriesRead, 16, entries)) && entriesRead > 0) {
-for (u32 d = 0; d < entriesRead; ++d) {
-char fname[64] = "/";
-int pos = 1;
-for (int k = 0; k < 60 && entries[d].name[k] != 0; ++k) {
-fname[pos++] = (char)(entries[d].name[k] & 0x7F);
-}
-fname[pos] = '\0';
+        if (R_SUCCEEDED(FSUSER_OpenDirectory(&dirHandle, extArchive, fsMakePath(PATH_ASCII, "/")))) {
+            FS_DirectoryEntry entries[16];
+            u32 entriesRead = 0;
+            while (R_SUCCEEDED(FSDIR_Read(dirHandle, &entriesRead, 16, entries)) && entriesRead > 0) {
+                for (u32 d = 0; d < entriesRead; ++d) {
+                    char fname[64] = "/";
+                    int pos = 1;
+                    for (int k = 0; k < 60 && entries[d].name[k] != 0; ++k) {
+                        fname[pos++] = (char)(entries[d].name[k] & 0x7F);
+                    }
+                    fname[pos] = '\0';
+
 Handle fileHandle = 0;
 if (R_SUCCEEDED(FSUSER_OpenFile(&fileHandle, extArchive, fsMakePath(PATH_ASCII, fname), FS_OPEN_READ, 0))) {
 u64 fileSize = 0;
@@ -414,7 +409,7 @@ return false;
 msg = "Deleted Title & Ticket!";
 return true;
 }
-void renderUI(std::vector& games, int cursor, bool confirmDelete, const std::string& statusMsg) {
+void renderUI(GameList& games, int cursor, bool confirmDelete, const std::string& statusMsg) {
 u16 fbW = 0, fbH = 0;
 u8* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
 clearScreen(fb, COL_BG);
@@ -431,7 +426,6 @@ if (cursor >= maxVisible) startIdx = cursor - maxVisible + 1;
 int endIdx = std::min((int)games.size(), startIdx + maxVisible);
 int rowY = 23;
 for (int i = startIdx; i < endIdx; ++i) {
-// 按需懒加载：仅在第一次显示该行时直接从 SD 卡提取原生 SMDH 标题，瞬间完成不卡顿
 if (!games[i].smdhResolved) {
 std::string nativeName = readSmdhTitleFromSd(games[i].titleId);
 if (!nativeName.empty()) {
@@ -471,7 +465,7 @@ int main(int argc, char** argv) {
 gfxInitDefault();
 gfxSetDoubleBuffering(GFX_TOP, true);
 Result amRes = amInit();
-auto games = R_SUCCEEDED(amRes) ? loadRecentGames() : decltype(loadRecentGames())();
+GameList games = R_SUCCEEDED(amRes) ? loadRecentGames() : GameList();
 std::string statusMsg = R_SUCCEEDED(amRes) ? "" : "amInit failed!";
 int cursor = 0;
 bool confirmDelete = false;
