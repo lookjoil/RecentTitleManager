@@ -139,23 +139,25 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
     return out.substr(s, e - s + 1);
 }
 
-// FBI 源码逐字原版组合：12字节 archData + 20字节 fileData + ARCHIVE_SAVEDATA_AND_CONTENT + Shell权限
+static Result g_lastSmdhErr = 0;
+
+// 标准 16字节 archData + 20字节 {0, 0, 2, "icon", 0} + ARCHIVE_SAVEDATA_AND_CONTENT
 std::string readSmdhTitleFromSd(u64 titleId) {
-    // 1. 必须是 12 字节 (3个u32): [TitleID低32位, TitleID高32位, MediaType]
-    u32 archData[3] = {
+    // 1. 16 字节 (4个u32): [TitleID低32位, TitleID高32位, MediaType, 0]
+    u32 archData[4] = {
         (u32)(titleId & 0xFFFFFFFFULL),
         (u32)((titleId >> 32) & 0xFFFFFFFFULL),
-        MEDIATYPE_SD
+        MEDIATYPE_SD,
+        0
     };
     FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
 
-    // 2. 必须是 20 字节 (5个u32): [0, 0, 2(ExeFS), "icon"(0x6E6F6369), 0]
+    // 2. 20 字节 (5个u32): [0=Content, 0=Index0, 2=ExeFS, 0x6E6F6369="icon", 0]
     u32 fileData[5] = { 0, 0, 2, 0x6E6F6369, 0 };
     FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
 
     Handle fh = 0;
-    // 三要素完全对齐 FBI 源码：归档 0x2345678E + 12字节 archPath + {0, 0, 2, "icon", 0} + Shell权限
-    Result openRes = FSUSER_OpenFileDirectly(&fh, (FS_ArchiveID)0x2345678E, archPath, filePath, FS_OPEN_READ, 0);
+    Result openRes = FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePath, FS_OPEN_READ, 0);
     if (R_SUCCEEDED(openRes)) {
         static u8 smdh[0x2010];
         u32 bytesRead = 0;
@@ -163,6 +165,7 @@ std::string readSmdhTitleFromSd(u64 titleId) {
         FSFILE_Close(fh);
 
         if (R_SUCCEEDED(readRes) && bytesRead >= 0x2010 && memcmp(smdh, "SMDH", 4) == 0) {
+            g_lastSmdhErr = 0;
             int langs[] = { 1, 0, 2, 3, 4, 5, 11, 6 };
             for (int l : langs) {
                 const u16* shortTitle = (const u16*)(smdh + 0x08 + l * 0x200);
@@ -171,10 +174,14 @@ std::string readSmdhTitleFromSd(u64 titleId) {
                     return ascii;
                 }
             }
+        } else {
+            g_lastSmdhErr = readRes;
         }
+    } else {
+        g_lastSmdhErr = openRes;
     }
 
-    // 兜底：若为纯中文汉化无 ASCII 标题，继续优雅显示 [CTR-P-XXXX] 产品代号
+    // 兜底：若为纯中文汉化无 ASCII 标题或加密种子缺失，显示 [CTR-P-XXXX]
     char prodCode[16] = {0};
     if (R_SUCCEEDED(AM_GetTitleProductCode(MEDIATYPE_SD, titleId, prodCode)) && prodCode[0] != 0) {
         char buf[32];
@@ -184,6 +191,7 @@ std::string readSmdhTitleFromSd(u64 titleId) {
 
     return "";
 }
+
 
 
 
@@ -416,9 +424,16 @@ if (confirmDelete && !games.empty()) {
 drawMedText(fb, 10, 196, "ID:" + games[cursor].titleIdStr, COL_YELLOW);
 drawMedText(fb, 10, 214, "[X]CONFIRM DELETE   [B]Cancel", COL_RED);
 } else {
-if (!games.empty()) {
-drawMedText(fb, 10, 196, "ID:" + games[cursor].titleIdStr, COL_GRAY);
-}
+        if (!games.empty()) {
+            char idLine[48];
+            if (g_lastSmdhErr != 0) {
+                snprintf(idLine, sizeof(idLine), "ID:%s E:%08lX", games[cursor].titleIdStr.c_str(), g_lastSmdhErr);
+            } else {
+                snprintf(idLine, sizeof(idLine), "ID:%s", games[cursor].titleIdStr.c_str());
+            }
+            drawMedText(fb, 10, 196, idLine, COL_GRAY);
+        }
+
 if (!statusMsg.empty()) {
 drawMedText(fb, 10, 214, statusMsg, COL_GREEN);
 } else {
