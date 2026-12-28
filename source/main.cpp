@@ -69,7 +69,7 @@ inline void blendPixel(u8* fb, int px, int py, Color c, u8 alpha) {
 }
 
 void drawSysGlyph(u8* fb, int dstX, int dstY, const fontGlyphPos_s& gpos, Color c, float scale) {
-    const u8* sheet = (const u8*)gpos.sheetData;
+    const u8* sheet = (const u8*)fontGetGlyphSheetTex(NULL, gpos.sheetIndex);
     if (!sheet) return;
 
     TGLP_s* tglp = fontGetGlyphInfo(NULL);
@@ -534,7 +534,7 @@ int main(int argc, char** argv) {
     gfxInitDefault();
     gfxSetDoubleBuffering(GFX_TOP, true);
 
-    g_hasSysFont = R_SUCCEEDED(fontEnsureMapped(NULL));
+        g_hasSysFont = R_SUCCEEDED(fontEnsureMapped());
 
     Result amRes = amInit();
     auto games = R_SUCCEEDED(amRes) ? loadRecentGames() : decltype(loadRecentGames())();
