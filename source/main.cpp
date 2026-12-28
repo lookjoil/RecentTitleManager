@@ -148,8 +148,9 @@ bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
     };
     FS_Path archivePath = { PATH_BINARY, sizeof(archivePathData), archivePathData };
 
-    // 20 字节标准 ExeFS 低路径：{ 2 (ExeFS), 0, 0, "icon", 0 }
-    static const u32 filePathData[5] = { 2, 0, 0, 0x6E6F6369, 0x00000000 };
+    // 20 字节标准 ExeFS 低路径：{ 2 (ExeFS), 0, 0, "icon", 0 }    
+    static const u32 filePathData[5] = { 2, 0, 0x6E6F6369, 0x00000000, 0x00000000 };
+
     FS_Path filePath = { PATH_BINARY, sizeof(filePathData), filePathData };
 
     Handle fileHandle = 0;
