@@ -139,27 +139,26 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
     return out.substr(s, e - s + 1);
 }
 
-// 直接通过 3DS 硬件解密通道读取已安装游戏的 SMDH 标题（免 titles.txt，100% 稳定）
+// 直接通过 FBI 同款归档 ID (0x2345678E) 硬件解密读取已安装游戏的 SMDH 标题
 std::string readSmdhTitleFromSd(u64 titleId) {
-    // 1. 构造 16 字节 ARCHIVE_SAVEDATA_AND_CONTENT 二进制路径: [TID低32位, TID高32位, MediaType, 0]
     u32 archData[4] = {
         (u32)(titleId & 0xFFFFFFFFULL),
         (u32)((titleId >> 32) & 0xFFFFFFFFULL),
         MEDIATYPE_SD,
-        0
+        0x00000000
     };
     FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
 
-    // 2. 构造 20 字节 ExeFS "icon" 二进制路径: [2 (ExeFS类型), "icon" (0x6E6F6369), 0, 0, 0]
-    u32 fileData[5] = { 2, 0x6E6F6369, 0, 0, 0 };
+    // 2 = ExeFS 分区标志, 0x6E6F6369 = "icon"
+    u32 fileData[5] = { 0x00000002, 0x6E6F6369, 0x00000000, 0x00000000, 0x00000000 };
     FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
 
     Handle fh = 0;
-    if (R_FAILED(FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePath, FS_OPEN_READ, 0))) {
+    // 关键修复：使用 3DS 专用内容归档 ID 0x2345678E（而非 0x2345678A）
+    if (R_FAILED(FSUSER_OpenFileDirectly(&fh, (FS_ArchiveID)0x2345678E, archPath, filePath, FS_OPEN_READ, 0))) {
         return "";
     }
 
-    // 3. 硬件已自动完成解密，直接读取前 0x2010 字节 SMDH 头部与多语言标题表
     static u8 smdh[0x2010];
     u32 bytesRead = 0;
     Result res = FSFILE_Read(fh, &bytesRead, 0, smdh, sizeof(smdh));
@@ -178,6 +177,7 @@ std::string readSmdhTitleFromSd(u64 titleId) {
     }
     return "";
 }
+
 
 
 std::unordered_map<std::string, std::string> loadCustomNames() {
