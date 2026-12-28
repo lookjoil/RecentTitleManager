@@ -141,32 +141,81 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
 
 static Result g_lastSmdhErr = 0;
 
-// 直接调用 am:sys 官方系统服务命令 (0x04120082) 获取解密后的 SMDH 数据（FBI 同款核心接口，零路径报错）
-Result amGetTitleSmdh(FS_MediaType mediaType, u64 titleId, void* outSmdh, u32 smdhSize) {
-    Handle amHandle = *amGetSessionHandle();
-    u32* cmdbuf = getThreadCommandBuffer();
-
-    cmdbuf[0] = IPC_MakeHeader(0x0412, 3, 2); // 0x041200C2: GetTitleSMDH
-    cmdbuf[1] = (u32)mediaType;
-    cmdbuf[2] = (u32)(titleId & 0xFFFFFFFFULL);
-    cmdbuf[3] = (u32)((titleId >> 32) & 0xFFFFFFFFULL);
-    cmdbuf[4] = IPC_Desc_Buffer(smdhSize, IPC_BUFFER_W);
-    cmdbuf[5] = (u32)outSmdh;
-
-    Result ret = svcSendSyncRequest(amHandle);
-    if (R_FAILED(ret)) return ret;
-
-    return (Result)cmdbuf[1];
-}
-
+// 自动探测并锁定 3DS 内核合法 SMDH 读取路径（FBI 源码同款多格式兼容）
 std::string readSmdhTitleFromSd(u64 titleId) {
-    static u8 smdh[0x36C0];
-    memset(smdh, 0, sizeof(smdh));
+    u32 lowTid  = (u32)(titleId & 0xFFFFFFFFULL);
+    u32 highTid = (u32)((titleId >> 32) & 0xFFFFFFFFULL);
 
-    Result res = amGetTitleSmdh(MEDIATYPE_SD, titleId, smdh, sizeof(smdh));
-    if (R_SUCCEEDED(res) && memcmp(smdh, "SMDH", 4) == 0) {
-        g_lastSmdhErr = 0;
-        // 优先扫描英文(1)、日文(0)、欧洲语言以及简体/繁体中文中的可显示标题
+    // 12 字节与 16 字节归档路径缓冲区
+    u32 arch12[3] = { lowTid, highTid, MEDIATYPE_SD };
+    u32 arch16[4] = { lowTid, highTid, MEDIATYPE_SD, 0 };
+
+    // 3DS ExeFS "icon" 的所有标准低位路径格式
+    u32 file20_typeFirst[5] = { 2, 0x6E6F6369, 0, 0, 0 };    // [2, "icon", 0, 0, 0]
+    u32 file20_idxFirst[5]  = { 0, 0, 2, 0x6E6F6369, 0 };    // [0, 0, 2, "icon", 0] (FBI 源码标准布局)
+    u32 file12_typeFirst[3] = { 2, 0x6E6F6369, 0 };          // [2, "icon", 0]
+
+    struct Attempt {
+        FS_ArchiveID archId;
+        FS_Path archPath;
+        FS_Path filePath;
+    };
+
+    Attempt attempts[] = {
+        // 组合 1: FBI 源码标准布局 (0x2345678A + 16字节 arch + [0, 0, 2, "icon", 0])
+        { ARCHIVE_SAVEDATA_AND_CONTENT, { PATH_BINARY, 16, arch16 }, { PATH_BINARY, 20, file20_idxFirst } },
+        // 组合 2: 12字节 arch + [0, 0, 2, "icon", 0]
+        { ARCHIVE_SAVEDATA_AND_CONTENT, { PATH_BINARY, 12, arch12 }, { PATH_BINARY, 20, file20_idxFirst } },
+        // 组合 3: Content 归档 (0x2345678E) + 16字节 arch + [0, 0, 2, "icon", 0]
+        { (FS_ArchiveID)0x2345678E,    { PATH_BINARY, 16, arch16 }, { PATH_BINARY, 20, file20_idxFirst } },
+        // 组合 4: Content 归档 (0x2345678E) + 12字节 arch + [0, 0, 2, "icon", 0]
+        { (FS_ArchiveID)0x2345678E,    { PATH_BINARY, 12, arch12 }, { PATH_BINARY, 20, file20_idxFirst } },
+        // 组合 5: PATH_CHAR 类型直接指定 ExeFS 文件名 "icon"
+        { ARCHIVE_SAVEDATA_AND_CONTENT, { PATH_BINARY, 16, arch16 }, { PATH_CHAR, 5, "icon" } },
+        { ARCHIVE_SAVEDATA_AND_CONTENT, { PATH_BINARY, 12, arch12 }, { PATH_CHAR, 5, "icon" } },
+        { (FS_ArchiveID)0x2345678E,    { PATH_BINARY, 16, arch16 }, { PATH_CHAR, 5, "icon" } },
+        { (FS_ArchiveID)0x2345678E,    { PATH_BINARY, 12, arch12 }, { PATH_CHAR, 5, "icon" } },
+        // 组合 6: 12字节 filePath
+        { (FS_ArchiveID)0x2345678E,    { PATH_BINARY, 12, arch12 }, { PATH_BINARY, 12, file12_typeFirst } },
+        { ARCHIVE_SAVEDATA_AND_CONTENT, { PATH_BINARY, 12, arch12 }, { PATH_BINARY, 12, file20_typeFirst } }
+    };
+
+    static int cachedIdx = -1;
+    static u8 smdh[0x2010];
+
+    auto tryRead = [&](int idx) -> bool {
+        Handle fh = 0;
+        Result r = FSUSER_OpenFileDirectly(&fh, attempts[idx].archId, attempts[idx].archPath, attempts[idx].filePath, FS_OPEN_READ, 0);
+        if (R_FAILED(r)) {
+            g_lastSmdhErr = r;
+            return false;
+        }
+        u32 bytesRead = 0;
+        Result rr = FSFILE_Read(fh, &bytesRead, 0, smdh, sizeof(smdh));
+        FSFILE_Close(fh);
+        if (R_SUCCEEDED(rr) && bytesRead >= 0x2010 && memcmp(smdh, "SMDH", 4) == 0) {
+            g_lastSmdhErr = 0;
+            return true;
+        }
+        g_lastSmdhErr = rr;
+        return false;
+    };
+
+    bool ok = false;
+    if (cachedIdx >= 0) {
+        ok = tryRead(cachedIdx);
+    } else {
+        int total = (int)(sizeof(attempts) / sizeof(attempts[0]));
+        for (int i = 0; i < total; ++i) {
+            if (tryRead(i)) {
+                cachedIdx = i;
+                ok = true;
+                break;
+            }
+        }
+    }
+
+    if (ok) {
         int langs[] = { 1, 0, 2, 3, 4, 5, 11, 6 };
         for (int l : langs) {
             const u16* shortTitle = (const u16*)(smdh + 0x08 + l * 0x200);
@@ -175,8 +224,6 @@ std::string readSmdhTitleFromSd(u64 titleId) {
                 return ascii;
             }
         }
-    } else {
-        g_lastSmdhErr = res;
     }
 
     // 兜底：若为纯中文汉化无 ASCII 标题，继续显示直观的 [CTR-P-XXXX] 产品代号
@@ -189,6 +236,7 @@ std::string readSmdhTitleFromSd(u64 titleId) {
 
     return "";
 }
+
 
 
 
