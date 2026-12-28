@@ -139,37 +139,40 @@ std::vector<GameEntry> loadRecentGames() {
     std::unordered_set<u64> addedSet;
     int matchedPlayCount = 0;
 
-    // 2. 读取 ptm:play 游玩历史
+    // 2. 先获取环形游玩日志的真实起点 startIndex，再循环读取到最新一条记录
     Result ptmRes = ptmPlaysInit();
     if (R_SUCCEEDED(ptmRes)) {
         std::vector<u64> allHistoryTids;
-        const s32 batchSize = 64;
-        std::vector<PtmPlayEvent> events(batchSize);
         s32 startIndex = 0;
+        Result startRes = PTMPLAYS_GetPlayHistoryStart(&startIndex);
 
-        while (true) {
-            s32 endIndex = 0;
-            Result r = PTMPLAYS_GetPlayHistory(&endIndex, events.data(), startIndex, batchSize);
-            // 注意：0xE100D7EF 表示已到达日志末尾或无更多记录，保留此前已收集的数据
-            if (R_FAILED(r) || endIndex <= startIndex) {
-                break;
-            }
-            s32 fetched = endIndex - startIndex;
-            for (s32 i = 0; i < fetched; ++i) {
-                // 按 4 字节步长扫描整个 PtmPlayEvent，兼容 4 字节或 8 字节任何内存对齐
-                const u32* dwords = (const u32*)(&events[i]);
-                size_t dwordCount = sizeof(PtmPlayEvent) / sizeof(u32);
-                for (size_t d = 1; d < dwordCount; ++d) {
-                    if (dwords[d] == 0x00040000U) {
-                        u64 tid = ((u64)dwords[d] << 32) | (u64)dwords[d - 1];
-                        allHistoryTids.push_back(tid);
-                        break;
+        if (R_SUCCEEDED(startRes)) {
+            const s32 batchSize = 64;
+            std::vector<PtmPlayEvent> events(batchSize);
+
+            while (true) {
+                s32 endIndex = 0;
+                Result r = PTMPLAYS_GetPlayHistory(&endIndex, events.data(), startIndex, batchSize);
+                if (R_FAILED(r) || endIndex == startIndex) {
+                    break;
+                }
+                // 计算环形缓冲区本次实际读取的条数
+                s32 fetched = (endIndex > startIndex) ? (endIndex - startIndex) : batchSize;
+                for (s32 i = 0; i < fetched; ++i) {
+                    const u32* dwords = (const u32*)(&events[i]);
+                    size_t dwordCount = sizeof(PtmPlayEvent) / sizeof(u32);
+                    for (size_t d = 1; d < dwordCount; ++d) {
+                        if (dwords[d] == 0x00040000U) {
+                            u64 tid = ((u64)dwords[d] << 32) | (u64)dwords[d - 1];
+                            allHistoryTids.push_back(tid);
+                            break;
+                        }
                     }
                 }
-            }
-            startIndex = endIndex;
-            if (fetched < batchSize) {
-                break;
+                startIndex = endIndex;
+                if (fetched < batchSize) {
+                    break;
+                }
             }
         }
         ptmPlaysExit();
@@ -183,7 +186,14 @@ std::vector<GameEntry> loadRecentGames() {
                 matchedPlayCount++;
             }
         }
-        g_ptmStatus = "Play:" + std::to_string(matchedPlayCount) + "/" + std::to_string(allHistoryTids.size());
+
+        if (R_FAILED(startRes)) {
+            char buf[32];
+            snprintf(buf, sizeof(buf), "StErr:%08lX", startRes);
+            g_ptmStatus = std::string(buf);
+        } else {
+            g_ptmStatus = "Play:" + std::to_string(matchedPlayCount) + "/" + std::to_string(allHistoryTids.size());
+        }
     } else {
         char buf[32];
         snprintf(buf, sizeof(buf), "NoPTM:%08lX", ptmRes);
@@ -201,7 +211,6 @@ std::vector<GameEntry> loadRecentGames() {
 
     return result;
 }
-
 
 
 // 直接运行选中的游戏 (通过 3DS APT 应用跳转服务)
