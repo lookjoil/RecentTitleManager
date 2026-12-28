@@ -139,26 +139,20 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
     return out.substr(s, e - s + 1);
 }
 
-// 使用 FBI 源码完全一致的参数读取已安装游戏的 SMDH 标题
+// 使用 FBI 源码标准路径读取已安装游戏的 SMDH 标题
 std::string readSmdhTitleFromSd(u64 titleId) {
-    // 1. ARCHIVE_SAVEDATA_AND_CONTENT 标准 12 字节二进制路径: [TitleID低32位, TitleID高32位, MediaType]
-    u32 archData[3] = {
+    // 1. ARCHIVE_SAVEDATA_AND_CONTENT 标准 16 字节二进制路径: [TitleID低32位, TitleID高32位, MediaType, 0]
+    u32 archData[4] = {
         (u32)(titleId & 0xFFFFFFFFULL),
         (u32)((titleId >> 32) & 0xFFFFFFFFULL),
-        MEDIATYPE_SD
+        MEDIATYPE_SD,
+        0
     };
     FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
 
-    // 2. ExeFS "icon" 标准 20 字节二进制路径: [u32 type=2, char name[16]="icon"]
-    struct {
-        u32 type;
-        char name[16];
-    } __attribute__((packed)) fileData;
-    memset(&fileData, 0, sizeof(fileData));
-    fileData.type = 2; // 2 = ExeFS 分区
-    memcpy(fileData.name, "icon", 4);
-
-    FS_Path filePath = { PATH_BINARY, sizeof(fileData), &fileData };
+    // 2. ExeFS "icon" 标准 8 字节二进制路径: [u32 type=2 (ExeFS), u32 "icon" (0x6E6F6369)]
+    u32 fileData[2] = { 2, 0x6E6F6369 };
+    FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
 
     Handle fh = 0;
     Result openRes = FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePath, FS_OPEN_READ, 0);
@@ -180,8 +174,10 @@ std::string readSmdhTitleFromSd(u64 titleId) {
         }
     }
 
-    // 若未读取到 ASCII 标题，保留显示 16 位完整 Title ID（不再显示错误码干扰界面）
-    return "";
+    // 若读取失败，显示短 ID 与错误码方便确认
+    char diag[48];
+    snprintf(diag, sizeof(diag), "%08lX (E:%08lX)", (unsigned long)(titleId & 0xFFFFFFFFULL), openRes);
+    return std::string(diag);
 }
 
 std::unordered_map<std::string, std::string> loadCustomNames() {
