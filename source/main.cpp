@@ -184,7 +184,7 @@ void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int max
         if (curX + adv > maxX) break;
 
         int drawX = (int)(curX + gpos.vtxcoord.left + 0.5f);
-        int drawY = y + baselineOffset + (int)(gpos.vtxcoord.top + 0.5f) - 15; //最后这里的数字可以改文字上下位置
+        int drawY = y + baselineOffset + (int)(gpos.vtxcoord.top + 0.5f) - 17; //最后这里的数字可以改文字上下位置
         drawSysGlyph(fb, drawX, drawY, gpos, c, scale);
 
         curX += adv;
@@ -606,7 +606,7 @@ void renderUI(std::vector<GameEntry>& games, int cursor, bool confirmDelete, con
         }
     }
 
-    drawRect(fb, 8, 195, 384, 1, COL_GRAY); // 这里的 第3参数 是底部分割线的 Y 坐标（想往下移就改大，如 21）
+    drawRect(fb, 8, 193, 384, 1, COL_GRAY); // 这里的 第3参数 是底部分割线的 Y 坐标（想往下移就改大，如 21）
 
     if (confirmDelete && !games.empty()) {
         drawMedText(fb, 10, 196, "ID:" + games[cursor].titleIdStr, COL_YELLOW);
