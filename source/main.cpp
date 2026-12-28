@@ -139,8 +139,6 @@ struct GameEntry {
 // 从游戏 SMDH 的 0x2040 偏移处直接读取 24x24 小图标
 static Result g_iconErr = 0;
 
-static Result g_iconErr = 0;
-
 bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
     u32 archivePathData[4] = {
         (u32)(titleId & 0xFFFFFFFF),
