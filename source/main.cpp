@@ -75,18 +75,27 @@ void drawSysGlyph(u8* fb, int dstX, int dstY, const fontGlyphPos_s& gpos, Color 
     TGLP_s* tglp = fontGetGlyphInfo(NULL);
     int sheetW = tglp->sheetWidth;
     int sheetH = tglp->sheetHeight;
+    if (sheetW <= 0 || sheetH <= 0) return;
 
-    int srcX0 = (int)(gpos.texcoord.left * sheetW + 0.5f);
-    int srcY0 = (int)(gpos.texcoord.top * sheetH + 0.5f);
-    int srcX1 = (int)(gpos.texcoord.right * sheetW + 0.5f);
-    int srcY1 = (int)(gpos.texcoord.bottom * sheetH + 0.5f);
+    // 兼容纹理 UV 方向（防止 top > bottom 导致 gh <= 0 直接返回）
+    float u0 = gpos.texcoord.left;
+    float u1 = gpos.texcoord.right;
+    float v0 = gpos.texcoord.top;
+    float v1 = gpos.texcoord.bottom;
+    if (u0 > u1) std::swap(u0, u1);
+    if (v0 > v1) std::swap(v0, v1);
+
+    int srcX0 = (int)(u0 * sheetW + 0.5f);
+    int srcY0 = (int)(v0 * sheetH + 0.5f);
+    int srcX1 = (int)(u1 * sheetW + 0.5f);
+    int srcY1 = (int)(v1 * sheetH + 0.5f);
 
     int gw = srcX1 - srcX0;
     int gh = srcY1 - srcY0;
     if (gw <= 0 || gh <= 0) return;
 
-    int drawW = (int)(gw * scale + 0.5f);
-    int drawH = (int)(gh * scale + 0.5f);
+    int drawW = std::max(1, (int)(gw * scale + 0.5f));
+    int drawH = std::max(1, (int)(gh * scale + 0.5f));
 
     static const u8 tileOrder[64] = {
          0,  1,  8,  9,  2,  3, 10, 11,
@@ -100,42 +109,33 @@ void drawSysGlyph(u8* fb, int dstX, int dstY, const fontGlyphPos_s& gpos, Color 
     };
 
     int tilesPerRow = sheetW / 8;
+    // sheetFmt: 11 (0xB) = GPU_A4 (每瓦片 32 字节), 8 (0x8) = GPU_A8 (每瓦片 64 字节)
+    bool isA8 = (tglp->sheetFmt == GPU_A8);
 
     for (int dy = 0; dy < drawH; ++dy) {
-        int sy = srcY0 + (int)(dy / scale);
+        int sy = srcY0 + (dy * gh) / drawH;
         if (sy < 0 || sy >= sheetH) continue;
         int ty = sy / 8;
         int py = sy % 8;
 
         for (int dx = 0; dx < drawW; ++dx) {
-            int sx = srcX0 + (int)(dx / scale);
+            int sx = srcX0 + (dx * gw) / drawW;
             if (sx < 0 || sx >= sheetW) continue;
             int tx = sx / 8;
             int px = sx % 8;
 
             int tileIdx = ty * tilesPerRow + tx;
             int inTile = tileOrder[py * 8 + px];
-            u8 byteVal = sheet[tileIdx * 32 + (inTile >> 1)];
-            u8 a4 = (inTile & 1) ? (byteVal >> 4) : (byteVal & 0x0F);
-            if (a4 > 0) {
-                blendPixel(fb, dstX + dx, dstY + dy, c, a4 * 17);
+            u8 alpha = 0;
+            if (isA8) {
+                alpha = sheet[tileIdx * 64 + inTile];
+            } else {
+                u8 byteVal = sheet[tileIdx * 32 + (inTile >> 1)];
+                u8 a4 = (inTile & 1) ? (byteVal >> 4) : (byteVal & 0x0F);
+                alpha = a4 * 17;
             }
-        }
-    }
-}
-
-void drawAsciiFallbackChar(u8* fb, int x, int y, char ch, Color c) {
-    const u8* glyph = default_font_bin + ((unsigned char)ch) * 8;
-    for (int row = 0; row < 8; ++row) {
-        u8 bits = glyph[row];
-        int dy0 = (row * 3) / 2;
-        int dy1 = ((row + 1) * 3) / 2;
-        int h = dy1 - dy0;
-        for (int col = 0; col < 8; ++col) {
-            if (bits & (1 << (7 - col))) {
-                int dx0 = (col * 3) / 2;
-                int dx1 = ((col + 1) * 3) / 2;
-                drawRect(fb, x + dx0, y + dy0, dx1 - dx0, h, c);
+            if (alpha > 0) {
+                blendPixel(fb, dstX + dx, dstY + dy, c, alpha);
             }
         }
     }
@@ -152,7 +152,7 @@ void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int max
         return;
     }
 
-    const float scale = 0.52f;
+    const float scale = 0.50f;
     TGLP_s* tglp = fontGetGlyphInfo(NULL);
     int baselineOffset = (int)(tglp->baselinePos * scale);
 
@@ -174,16 +174,37 @@ void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int max
         fontGlyphPos_s gpos;
         fontCalcGlyphPos(&gpos, NULL, glyphIdx, GLYPH_POS_CALC_VTXCOORD, scale, scale);
 
-        int advance = (int)(gpos.xAdvance + 0.5f);
-        if (curX + advance > maxX) break;
+        float adv = gpos.xAdvance;
+        if (adv <= 0.1f) adv = 12.0f * scale;
+        if (curX + adv > maxX) break;
 
+        // 3DS BCFNT 的 vtxcoord.top 是相对基线的顶部偏移（通常为负数，如 -18），直接相加即为屏幕 Y
         int drawX = (int)(curX + gpos.vtxcoord.left + 0.5f);
-        int drawY = y + baselineOffset + (int)(gpos.vtxcoord.top + 0.5f) - 1;
+        int drawY = y + baselineOffset + (int)(gpos.vtxcoord.top + 0.5f);
         drawSysGlyph(fb, drawX, drawY, gpos, c, scale);
 
-        curX += gpos.xAdvance;
+        curX += adv;
     }
 }
+
+void drawAsciiFallbackChar(u8* fb, int x, int y, char ch, Color c) {
+    const u8* glyph = default_font_bin + ((unsigned char)ch) * 8;
+    for (int row = 0; row < 8; ++row) {
+        u8 bits = glyph[row];
+        int dy0 = (row * 3) / 2;
+        int dy1 = ((row + 1) * 3) / 2;
+        int h = dy1 - dy0;
+        for (int col = 0; col < 8; ++col) {
+            if (bits & (1 << (7 - col))) {
+                int dx0 = (col * 3) / 2;
+                int dx1 = ((col + 1) * 3) / 2;
+                drawRect(fb, x + dx0, y + dy0, dx1 - dx0, h, c);
+            }
+        }
+    }
+}
+
+
 struct SMDHTitle {
     u16 shortDescription[0x40];
     u16 longDescription[0x80];
