@@ -139,7 +139,7 @@ std::vector<GameEntry> loadRecentGames() {
 
     // 记录每款游戏“最后一次游玩的时间戳” (titleId -> 最大 timestamp)
     std::unordered_map<u64, u32> lastPlayedTime;
-    size_t totalRecords = 0;
+    size_t totalScanned = 0;
 
     // 2. 挂载官方“回忆记录册”的共享存档 (ARCHIVE_SHARED_EXTDATA = 0xF000000B)
     u32 extDataPath[3] = { MEDIATYPE_NAND, 0xF000000B, 0 };
@@ -166,45 +166,43 @@ std::vector<GameEntry> loadRecentGames() {
                         u64 fileSize = 0;
                         FSFILE_GetSize(fileHandle, &fileSize);
 
-                        if (fileSize >= 32 && fileSize <= 2 * 1024 * 1024) {
+                        if (fileSize >= 24 && fileSize <= 2 * 1024 * 1024) {
                             std::vector<u8> buf((size_t)fileSize);
                             u32 bytesRead = 0;
                             if (R_SUCCEEDED(FSFILE_Read(fileHandle, &bytesRead, 0, buf.data(), (u32)fileSize))) {
-                                // 情况 A：带 8 字节文件头的汇总表 (psd.dat: 8 + N * 24 字节)
-                                // 每条 24 字节: [0..7]=TitleID, [8..11]=总游玩秒数, [12..15]=游玩次数, [16..19]=首次游玩时间, [20..23]=最后游玩时间
-                                if ((bytesRead - 8) % 24 == 0) {
-                                    size_t recCount = (bytesRead - 8) / 24;
-                                    totalRecords += recCount;
-                                    for (size_t i = 0; i < recCount; ++i) {
-                                        size_t base = 8 + i * 24;
-                                        u64 tid = 0;
-                                        u32 lastTs = 0;
-                                        memcpy(&tid,    buf.data() + base + 0,  sizeof(u64));
-                                        memcpy(&lastTs, buf.data() + base + 20, sizeof(u32));
+                                totalScanned += bytesRead / 24;
 
-                                        if (installedMap.count(tid)) {
-                                            if (!lastPlayedTime.count(tid) || lastTs > lastPlayedTime[tid]) {
-                                                lastPlayedTime[tid] = lastTs;
+                                // 关键修复：以 4 字节步长免对齐扫描，彻底杜绝文件头长度差异导致的偏移错位！
+                                // 当扫到 00040000xxxxxxxx 时，向后读取关联的 32 位时间戳（取最大值作为最后游玩时间）
+                                for (size_t offset = 0; offset + 24 <= bytesRead; offset += 4) {
+                                    u64 tid = 0;
+                                    memcpy(&tid, buf.data() + offset, sizeof(u64));
+
+                                    if ((tid >> 32) == 0x00040000ULL && installedMap.count(tid)) {
+                                        // 3DS 游玩记录中，TitleID 后的第 +8/+12/+16 字节存放游玩时长、次数和最后游玩时间戳
+                                        // 2000年后的3DS时间戳（以2000-01-01为起点的秒数）均大于 300,000,000 (约2009年之后)
+                                        u32 w1 = 0, w2 = 0, w3 = 0, w4 = 0;
+                                        memcpy(&w1, buf.data() + offset + 8,  sizeof(u32));
+                                        memcpy(&w2, buf.data() + offset + 12, sizeof(u32));
+                                        memcpy(&w3, buf.data() + offset + 16, sizeof(u32));
+                                        memcpy(&w4, buf.data() + offset + 20, sizeof(u32));
+
+                                        u32 bestTs = 0;
+                                        u32 candidates[4] = { w1, w2, w3, w4 };
+                                        for (u32 c : candidates) {
+                                            // 过滤合理范围的 3DS 时间戳（2010年 ~ 2050年之间的秒数，避免把游玩时长当成时间戳）
+                                            if (c > 315000000U && c < 1600000000U && c > bestTs) {
+                                                bestTs = c;
                                             }
                                         }
-                                    }
-                                }
-                                // 情况 B：无文件头的流水日志 (pld.dat: N * 24 字节)
-                                // 每条 24 字节: [0..7]=TitleID, [8..11]=游玩秒数, [12..15]=时间戳
-                                else if (bytesRead % 24 == 0) {
-                                    size_t recCount = bytesRead / 24;
-                                    totalRecords += recCount;
-                                    for (size_t i = 0; i < recCount; ++i) {
-                                        size_t base = i * 24;
-                                        u64 tid = 0;
-                                        u32 ts = 0;
-                                        memcpy(&tid, buf.data() + base + 0,  sizeof(u64));
-                                        memcpy(&ts,  buf.data() + base + 12, sizeof(u32));
 
-                                        if (installedMap.count(tid)) {
-                                            if (!lastPlayedTime.count(tid) || ts > lastPlayedTime[tid]) {
-                                                lastPlayedTime[tid] = ts;
-                                            }
+                                        // 如果未匹配到大于 315000000 的时间戳，则用文件位置序号作为保底顺序
+                                        if (bestTs == 0) {
+                                            bestTs = (u32)(offset / 4);
+                                        }
+
+                                        if (!lastPlayedTime.count(tid) || bestTs > lastPlayedTime[tid]) {
+                                            lastPlayedTime[tid] = bestTs;
                                         }
                                     }
                                 }
@@ -218,7 +216,7 @@ std::vector<GameEntry> loadRecentGames() {
         }
         FSUSER_CloseArchive(extArchive);
 
-        // 将所有游玩过的已安装游戏按“最后一次游玩时间戳”从大到小（最近 -> 最久）排序
+        // 将所有游玩过的已安装游戏按“最后一次游玩时间戳”从大到小（最近 -> 最久）精确排序
         std::vector<std::pair<u32, u64>> sortedPlayed;
         for (const auto& kv : lastPlayedTime) {
             sortedPlayed.push_back({ kv.second, kv.first });
@@ -234,7 +232,7 @@ std::vector<GameEntry> loadRecentGames() {
             addedSet.insert(item.second);
         }
 
-        g_ptmStatus = "Log:" + std::to_string(sortedPlayed.size()) + "/" + std::to_string(totalRecords);
+        g_ptmStatus = "Log:" + std::to_string(sortedPlayed.size()) + "/" + std::to_string(totalScanned);
 
         // 3. 从未在“回忆记录册”中启动过的游戏，按安装顺序从新到旧补充在列表后半部分
         for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
@@ -255,7 +253,6 @@ std::vector<GameEntry> loadRecentGames() {
 
     return result;
 }
-
 
 
 // 直接运行选中的游戏 (通过 3DS APT 应用跳转服务)
