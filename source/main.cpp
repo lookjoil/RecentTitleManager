@@ -171,10 +171,10 @@ std::string readSmdhTitleFromSd(u64 titleId) {
         // 组合 4: Content 归档 (0x2345678E) + 12字节 arch + [0, 0, 2, "icon", 0]
         { (FS_ArchiveID)0x2345678E,    { PATH_BINARY, 12, arch12 }, { PATH_BINARY, 20, file20_idxFirst } },
         // 组合 5: PATH_CHAR 类型直接指定 ExeFS 文件名 "icon"
-        { ARCHIVE_SAVEDATA_AND_CONTENT, { PATH_BINARY, 16, arch16 }, { PATH_CHAR, 5, "icon" } },
-        { ARCHIVE_SAVEDATA_AND_CONTENT, { PATH_BINARY, 12, arch12 }, { PATH_CHAR, 5, "icon" } },
-        { (FS_ArchiveID)0x2345678E,    { PATH_BINARY, 16, arch16 }, { PATH_CHAR, 5, "icon" } },
-        { (FS_ArchiveID)0x2345678E,    { PATH_BINARY, 12, arch12 }, { PATH_CHAR, 5, "icon" } },
+        { ARCHIVE_SAVEDATA_AND_CONTENT, { PATH_BINARY, 16, arch16 }, { PATH_ASCII, 5, "icon" } },
+        { ARCHIVE_SAVEDATA_AND_CONTENT, { PATH_BINARY, 12, arch12 }, { PATH_ASCII, 5, "icon" } },
+        { (FS_ArchiveID)0x2345678E,    { PATH_BINARY, 16, arch16 }, { PATH_ASCII, 5, "icon" } },
+        { (FS_ArchiveID)0x2345678E,    { PATH_BINARY, 12, arch12 }, { PATH_ASCII, 5, "icon" } },
         // 组合 6: 12字节 filePath
         { (FS_ArchiveID)0x2345678E,    { PATH_BINARY, 12, arch12 }, { PATH_BINARY, 12, file12_typeFirst } },
         { ARCHIVE_SAVEDATA_AND_CONTENT, { PATH_BINARY, 12, arch12 }, { PATH_BINARY, 12, file20_typeFirst } }
