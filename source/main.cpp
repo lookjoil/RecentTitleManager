@@ -562,7 +562,7 @@ bool deleteTitleAndTicket(u64 titleId, std::string& msg) {
     return true;
 }
 
-void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelete, const std::string& statusMsg) {
+void renderUI(std::vector<GameEntry>& games, int cursor, bool confirmDelete, const std::string& statusMsg) {
     u16 fbW = 0, fbH = 0;
     u8* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
     clearScreen(fb, COL_BG);
