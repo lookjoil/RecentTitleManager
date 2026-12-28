@@ -7,8 +7,6 @@
 #include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
-#include <dirent.h>
-#include <sys/stat.h>
 
 extern const u8 default_font_bin[];
 
@@ -26,6 +24,8 @@ static const Color COL_GRAY    = {140, 150, 165};
 static const Color COL_RED     = {255,  90,  90};
 static const Color COL_SEL_BG  = { 40,  55,  80};
 static const Color COL_WARN_BG = { 90,  25,  25};
+
+static bool g_hasSysFont = false;
 
 void clearScreen(u8* fb, Color c) {
     if (!fb) return;
@@ -52,7 +52,79 @@ void drawRect(u8* fb, int x, int y, int w, int h, Color c) {
     }
 }
 
-void drawMedChar(u8* fb, int x, int y, char ch, Color c) {
+inline void blendPixel(u8* fb, int px, int py, Color c, u8 alpha) {
+    if (!fb || alpha == 0 || px < 0 || px >= SCREEN_W || py < 0 || py >= SCREEN_H) return;
+    int idx = (px * SCREEN_H + (SCREEN_H - 1 - py)) * 3;
+    if (alpha == 255) {
+        fb[idx + 0] = c.b;
+        fb[idx + 1] = c.g;
+        fb[idx + 2] = c.r;
+    } else {
+        u32 a = alpha;
+        u32 inv = 255 - a;
+        fb[idx + 0] = (u8)((c.b * a + fb[idx + 0] * inv) / 255);
+        fb[idx + 1] = (u8)((c.g * a + fb[idx + 1] * inv) / 255);
+        fb[idx + 2] = (u8)((c.r * a + fb[idx + 2] * inv) / 255);
+    }
+}
+
+void drawSysGlyph(u8* fb, int dstX, int dstY, const fontGlyphPos_s& gpos, Color c, float scale) {
+    const u8* sheet = (const u8*)gpos.sheetData;
+    if (!sheet) return;
+
+    TGLP_s* tglp = fontGetGlyphInfo(NULL);
+    int sheetW = tglp->sheetWidth;
+    int sheetH = tglp->sheetHeight;
+
+    int srcX0 = (int)(gpos.texcoord.left * sheetW + 0.5f);
+    int srcY0 = (int)(gpos.texcoord.top * sheetH + 0.5f);
+    int srcX1 = (int)(gpos.texcoord.right * sheetW + 0.5f);
+    int srcY1 = (int)(gpos.texcoord.bottom * sheetH + 0.5f);
+
+    int gw = srcX1 - srcX0;
+    int gh = srcY1 - srcY0;
+    if (gw <= 0 || gh <= 0) return;
+
+    int drawW = (int)(gw * scale + 0.5f);
+    int drawH = (int)(gh * scale + 0.5f);
+
+    static const u8 tileOrder[64] = {
+         0,  1,  8,  9,  2,  3, 10, 11,
+        16, 17, 24, 25, 18, 19, 26, 27,
+         4,  5, 12, 13,  6,  7, 14, 15,
+        20, 21, 28, 29, 22, 23, 30, 31,
+        32, 33, 40, 41, 34, 35, 42, 43,
+        48, 49, 56, 57, 50, 51, 58, 59,
+        36, 37, 44, 45, 38, 39, 46, 47,
+        52, 53, 60, 61, 54, 55, 62, 63
+    };
+
+    int tilesPerRow = sheetW / 8;
+
+    for (int dy = 0; dy < drawH; ++dy) {
+        int sy = srcY0 + (int)(dy / scale);
+        if (sy < 0 || sy >= sheetH) continue;
+        int ty = sy / 8;
+        int py = sy % 8;
+
+        for (int dx = 0; dx < drawW; ++dx) {
+            int sx = srcX0 + (int)(dx / scale);
+            if (sx < 0 || sx >= sheetW) continue;
+            int tx = sx / 8;
+            int px = sx % 8;
+
+            int tileIdx = ty * tilesPerRow + tx;
+            int inTile = tileOrder[py * 8 + px];
+            u8 byteVal = sheet[tileIdx * 32 + (inTile >> 1)];
+            u8 a4 = (inTile & 1) ? (byteVal >> 4) : (byteVal & 0x0F);
+            if (a4 > 0) {
+                blendPixel(fb, dstX + dx, dstY + dy, c, a4 * 17);
+            }
+        }
+    }
+}
+
+void drawAsciiFallbackChar(u8* fb, int x, int y, char ch, Color c) {
     const u8* glyph = default_font_bin + ((unsigned char)ch) * 8;
     for (int row = 0; row < 8; ++row) {
         u8 bits = glyph[row];
@@ -69,141 +141,124 @@ void drawMedChar(u8* fb, int x, int y, char ch, Color c) {
     }
 }
 
-void drawMedText(u8* fb, int x, int y, const std::string& text, Color c) {
-    int curX = x;
-    for (char ch : text) {
-        if (curX + 12 > SCREEN_W) break;
-        drawMedChar(fb, curX, y, ch, c);
-        curX += 12;
+void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int maxX = SCREEN_W - 8) {
+    if (!g_hasSysFont) {
+        int curX = x;
+        for (char ch : text) {
+            if (curX + 12 > maxX) break;
+            drawAsciiFallbackChar(fb, curX, y, ch, c);
+            curX += 12;
+        }
+        return;
     }
+
+    const float scale = 0.52f;
+    TGLP_s* tglp = fontGetGlyphInfo(NULL);
+    int baselineOffset = (int)(tglp->baselinePos * scale);
+
+    const uint8_t* p = (const uint8_t*)text.c_str();
+    float curX = (float)x;
+
+    while (*p) {
+        uint32_t codepoint = 0;
+        ssize_t units = decode_utf8(&codepoint, p);
+        if (units <= 0) {
+            p++;
+            continue;
+        }
+        p += units;
+
+        if (codepoint == '\r' || codepoint == '\n') continue;
+
+        int glyphIdx = fontGlyphIndexFromCodePoint(NULL, codepoint);
+        fontGlyphPos_s gpos;
+        fontCalcGlyphPos(&gpos, NULL, glyphIdx, GLYPH_POS_CALC_VTXCOORD, scale, scale);
+
+        int advance = (int)(gpos.xAdvance + 0.5f);
+        if (curX + advance > maxX) break;
+
+        int drawX = (int)(curX + gpos.vtxcoord.left + 0.5f);
+        int drawY = y + baselineOffset + (int)(gpos.vtxcoord.top + 0.5f) - 1;
+        drawSysGlyph(fb, drawX, drawY, gpos, c, scale);
+
+        curX += gpos.xAdvance;
+    }
+}
+struct SMDHTitle {
+    u16 shortDescription[0x40];
+    u16 longDescription[0x80];
+    u16 publisher[0x40];
+};
+
+struct SMDH {
+    char magic[4];
+    u16 version;
+    u16 reserved1;
+    SMDHTitle titles[16];
+    u8 settings[0x30];
+    u8 reserved2[0x8];
+    u8 smallIcon[0x480];
+    u8 largeIcon[0x1200];
+};
+
+std::string utf16ToUtf8Clean(const u16* utf16, size_t maxChars) {
+    u16 temp[0x81] = {0};
+    size_t len = std::min(maxChars, (size_t)0x80);
+    memcpy(temp, utf16, len * sizeof(u16));
+    temp[len] = 0;
+
+    u8 out[512] = {0};
+    ssize_t bytes = utf16_to_utf8(out, temp, sizeof(out) - 1);
+    if (bytes <= 0) return "";
+
+    std::string res((char*)out);
+    for (char& ch : res) {
+        if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+    }
+    size_t first = res.find_first_not_of(' ');
+    if (first == std::string::npos) return "";
+    size_t last = res.find_last_not_of(' ');
+    return res.substr(first, last - first + 1);
+}
+
+std::string readTitleNameFromSMDH(u64 titleId) {
+    u32 archivePathData[4] = {
+        MEDIATYPE_SD,
+        (u32)(titleId & 0xFFFFFFFF),
+        (u32)(titleId >> 32),
+        0
+    };
+    FS_Path archivePath = { PATH_BINARY, sizeof(archivePathData), archivePathData };
+
+    static const u32 filePathData[5] = { 2, 0, 0x00000000, 0, 0 };
+    FS_Path filePath = { PATH_BINARY, sizeof(filePathData), filePathData };
+
+    Handle fileHandle = 0;
+    Result res = FSUSER_OpenFileDirectly(&fileHandle, ARCHIVE_SAVEDATA_AND_CONTENT, archivePath, filePath, FS_OPEN_READ, 0);
+    if (R_FAILED(res)) return "";
+
+    SMDH smdh;
+    u32 bytesRead = 0;
+    res = FSFILE_Read(fileHandle, &bytesRead, 0, &smdh, sizeof(SMDH));
+    FSFILE_Close(fileHandle);
+
+    if (R_FAILED(res) || bytesRead != sizeof(SMDH) || memcmp(smdh.magic, "SMDH", 4) != 0) {
+        return "";
+    }
+
+    static const int langPriority[] = { 6, 11, 1, 0, 2, 3, 4, 5, 7, 8, 9, 10 };
+    for (int lang : langPriority) {
+        std::string name = utf16ToUtf8Clean(smdh.titles[lang].shortDescription, 0x40);
+        if (!name.empty()) return name;
+    }
+    return "";
 }
 
 struct GameEntry {
     u64 titleId;
     std::string titleIdStr;
     std::string name;
-    bool smdhResolved;
 };
-
-typedef std::vector<GameEntry> GameList;
-
-static std::string g_titleBaseDir = "";
-
-bool is32HexDir(const char* name) {
-    if (strlen(name) != 32) return false;
-    for (int i = 0; i < 32; ++i) {
-        char c = name[i];
-        bool isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-        if (!isHex) return false;
-    }
-    return true;
-}
-
-void detectTitleBaseDir() {
-    const char* root = "sdmc:/Nintendo 3DS";
-    DIR* d0 = opendir(root);
-    if (!d0) return;
-    struct dirent* ent0;
-    while ((ent0 = readdir(d0)) != nullptr) {
-        if (!is32HexDir(ent0->d_name)) continue;
-        std::string p0 = std::string(root) + "/" + ent0->d_name;
-        DIR* d1 = opendir(p0.c_str());
-        if (!d1) continue;
-        struct dirent* ent1;
-        while ((ent1 = readdir(d1)) != nullptr) {
-            if (!is32HexDir(ent1->d_name)) continue;
-            std::string candidate = p0 + "/" + ent1->d_name + "/title/00040000";
-            struct stat st;
-            if (stat(candidate.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
-                g_titleBaseDir = candidate;
-                closedir(d1);
-                closedir(d0);
-                return;
-            }
-        }
-        closedir(d1);
-    }
-    closedir(d0);
-}
-
-std::string utf16ToAscii(const u16* src, size_t maxLen) {
-    std::string out;
-    for (size_t i = 0; i < maxLen && src[i] != 0; ++i) {
-        u16 ch = src[i];
-        if (ch == '\n' || ch == '\r') out += ' ';
-        else if (ch >= 0x20 && ch <= 0x7E) out += (char)ch;
-    }
-    size_t s = out.find_first_not_of(' ');
-    if (s == std::string::npos) return "";
-    size_t e = out.find_last_not_of(' ');
-    return out.substr(s, e - s + 1);
-}
-
-static Result g_lastSmdhErr = 0;
-
-// 在正确 archData 顺序 ({MEDIATYPE_SD, lowTid, highTid, 0}) 下调用 0x2345678E 内容归档读取 SMDH
-std::string readSmdhTitleFromSd(u64 titleId) {
-    // 1. 已验证 100% 正确的 16 字节归档路径: [MediaType(第一位), TitleID低32位, TitleID高32位, 0]
-    u32 archData[4] = {
-        (u32)MEDIATYPE_SD,
-        (u32)(titleId & 0xFFFFFFFFULL),
-        (u32)((titleId >> 32) & 0xFFFFFFFFULL),
-        0
-    };
-    FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
-
-    // 2. 两种标准 ExeFS "icon" 20 字节低位路径
-    u32 fileData1[5] = { 0, 0, 2, 0x6E6F6369, 0 }; // FBI 源码标准布局: [0, 0, 2(ExeFS), "icon", 0]
-    u32 fileData2[5] = { 2, 0x6E6F6369, 0, 0, 0 }; // 备用布局: [2(ExeFS), "icon", 0, 0, 0]
-    FS_Path filePath1 = { PATH_BINARY, sizeof(fileData1), fileData1 };
-    FS_Path filePath2 = { PATH_BINARY, sizeof(fileData2), fileData2 };
-
-    Handle fh = 0;
-    // 关键：在正确 archData 顺序下使用 0x2345678E (Title Content 归档)
-    Result openRes = FSUSER_OpenFileDirectly(&fh, (FS_ArchiveID)0x2345678E, archPath, filePath1, FS_OPEN_READ, 0);
-    if (R_FAILED(openRes)) {
-        openRes = FSUSER_OpenFileDirectly(&fh, (FS_ArchiveID)0x2345678E, archPath, filePath2, FS_OPEN_READ, 0);
-    }
-
-    if (R_SUCCEEDED(openRes)) {
-        static u8 smdh[0x2010];
-        u32 bytesRead = 0;
-        Result readRes = FSFILE_Read(fh, &bytesRead, 0, smdh, sizeof(smdh));
-        FSFILE_Close(fh);
-
-        if (R_SUCCEEDED(readRes) && bytesRead >= 0x2010 && memcmp(smdh, "SMDH", 4) == 0) {
-            g_lastSmdhErr = 0;
-            int langs[] = { 1, 0, 2, 3, 4, 5, 11, 6 };
-            for (int l : langs) {
-                const u16* shortTitle = (const u16*)(smdh + 0x08 + l * 0x200);
-                std::string ascii = utf16ToAscii(shortTitle, 0x40);
-                if (!ascii.empty()) {
-                    return ascii;
-                }
-            }
-            g_lastSmdhErr = 0;
-        } else {
-            g_lastSmdhErr = readRes;
-        }
-    } else {
-        g_lastSmdhErr = openRes;
-    }
-
-    // 兜底：若为纯中文汉化无 ASCII 标题，继续显示直观的 [CTR-P-XXXX] 产品代号
-    char prodCode[16] = {0};
-    if (R_SUCCEEDED(AM_GetTitleProductCode(MEDIATYPE_SD, titleId, prodCode)) && prodCode[0] != 0) {
-        char buf[32];
-        snprintf(buf, sizeof(buf), "[%s] %08lX", prodCode, (unsigned long)(titleId & 0xFFFFFFFFULL));
-        return std::string(buf);
-    }
-
-    return "";
-}
-
-
-
-
-
 
 std::unordered_map<std::string, std::string> loadCustomNames() {
     std::unordered_map<std::string, std::string> map;
@@ -234,9 +289,8 @@ std::string formatTitleId(u64 tid) {
 
 static std::string g_ptmStatus = "";
 
-GameList loadRecentGames() {
-    GameList result;
-    detectTitleBaseDir();
+std::vector<GameEntry> loadRecentGames() {
+    std::vector<GameEntry> result;
     auto customNames = loadCustomNames();
     std::unordered_map<u64, GameEntry> installedMap;
     std::vector<u64> installedOrder;
@@ -251,12 +305,23 @@ GameList loadRecentGames() {
         if (R_SUCCEEDED(AM_GetTitleList(&readCount, MEDIATYPE_SD, count, tids.data()))) {
             for (u32 i = 0; i < readCount; ++i) {
                 u64 tid = tids[i];
-                if (tid == selfTid || tid == 0x0004000000F3DB50ULL) continue;
+                if (tid == selfTid || tid == 0x0004000000F3DB50ULL) {
+                    continue;
+                }
                 if ((tid >> 32) == 0x00040000ULL) {
                     std::string tidStr = formatTitleId(tid);
-                    bool hasCustom = (customNames.count(tidStr) > 0);
-                    std::string dispName = hasCustom ? customNames[tidStr] : tidStr;
-                    installedMap[tid] = { tid, tidStr, dispName, hasCustom };
+                    std::string dispName;
+
+                    if (customNames.count(tidStr)) {
+                        dispName = customNames[tidStr];
+                    } else {
+                        dispName = readTitleNameFromSMDH(tid);
+                        if (dispName.empty()) {
+                            dispName = tidStr;
+                        }
+                    }
+
+                    installedMap[tid] = { tid, tidStr, dispName };
                     installedOrder.push_back(tid);
                 }
             }
@@ -285,243 +350,264 @@ GameList loadRecentGames() {
                     }
                     fname[pos] = '\0';
 
-Handle fileHandle = 0;
-if (R_SUCCEEDED(FSUSER_OpenFile(&fileHandle, extArchive, fsMakePath(PATH_ASCII, fname), FS_OPEN_READ, 0))) {
-u64 fileSize = 0;
-FSFILE_GetSize(fileHandle, &fileSize);
-if (fileSize >= 24 && fileSize <= 2 * 1024 * 1024) {
-std::vector<u8> buf((size_t)fileSize);
-u32 bytesRead = 0;
-if (R_SUCCEEDED(FSFILE_Read(fileHandle, &bytesRead, 0, buf.data(), (u32)fileSize))) {
-totalScanned += bytesRead / 24;
-u64 nowMs = osGetTime();
-u32 now3dsSec = (nowMs > 3155673600000ULL)
-? (u32)((nowMs - 3155673600000ULL) / 1000ULL)
-: 1600000000U;
-u32 maxValidTs = now3dsSec + 86400U;
-for (size_t offset = 0; offset + 24 <= bytesRead; offset += 4) {
-u64 tid = 0;
-memcpy(&tid, buf.data() + offset, sizeof(u64));
-if ((tid >> 32) == 0x00040000ULL && installedMap.count(tid)) {
-u32 w1 = 0, w2 = 0, w3 = 0, w4 = 0;
-memcpy(&w1, buf.data() + offset + 8,  sizeof(u32));
-memcpy(&w2, buf.data() + offset + 12, sizeof(u32));
-memcpy(&w3, buf.data() + offset + 16, sizeof(u32));
-memcpy(&w4, buf.data() + offset + 20, sizeof(u32));
-u32 bestTs = 0;
-u32 candidates[4] = { w1, w2, w3, w4 };
-for (u32 c : candidates) {
-if (c > 315000000U && c <= maxValidTs && c > bestTs) {
-bestTs = c;
-}
-}
-if (bestTs == 0) bestTs = (u32)(offset / 4);
-if (!lastPlayedTime.count(tid) || bestTs > lastPlayedTime[tid]) {
-lastPlayedTime[tid] = bestTs;
-}
-}
-}
-}
-}
-FSFILE_Close(fileHandle);
-}
-}
-}
-FSDIR_Close(dirHandle);
-}
-FSUSER_CloseArchive(extArchive);
-std::vector<std::pair<u32, u64>> sortedPlayed;
-for (const auto& kv : lastPlayedTime) {
-sortedPlayed.push_back({ kv.second, kv.first });
-}
-std::sort(sortedPlayed.begin(), sortedPlayed.end(),
-[](const std::pair<u32, u64>& a, const std::pair<u32, u64>& b) {
-return a.first > b.first;
-});
-std::unordered_set<u64> addedSet;
-for (const auto& item : sortedPlayed) {
-result.push_back(installedMap[item.second]);
-addedSet.insert(item.second);
-}
-g_ptmStatus = "Log:" + std::to_string(sortedPlayed.size()) + "/" + std::to_string(totalScanned);
-for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
-u64 tid = installedOrder[i];
-if (!addedSet.count(tid)) {
-result.push_back(installedMap[tid]);
-addedSet.insert(tid);
-}
-}
-} else {
-char buf[32];
-snprintf(buf, sizeof(buf), "NoExt:%08lX", archRes);
-g_ptmStatus = std::string(buf);
-for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
-result.push_back(installedMap[installedOrder[i]]);
-}
-}
-return result;
-}
-bool launchTitle(u64 titleId, std::string& msg) {
-u8 param[0x300];
-u8 hmac[0x20];
-memset(param, 0, sizeof(param));
-memset(hmac, 0, sizeof(hmac));
-Result res = APT_PrepareToDoApplicationJump(0, titleId, MEDIATYPE_SD);
-if (R_FAILED(res)) {
-char buf[64];
-snprintf(buf, sizeof(buf), "Prep Err: %08lX", res);
-msg = std::string(buf);
-return false;
-}
-res = APT_DoApplicationJump(param, sizeof(param), hmac);
-if (R_FAILED(res)) {
-char buf[64];
-snprintf(buf, sizeof(buf), "Jump Err: %08lX", res);
-msg = std::string(buf);
-return false;
-}
-return true;
-}
-bool deleteTitleAndTicket(u64 titleId, std::string& msg) {
-Result resTitle = AM_DeleteTitle(MEDIATYPE_SD, titleId);
-Result resTicket = AM_DeleteTicket(titleId);
-if (R_FAILED(resTitle) && R_FAILED(resTicket)) {
-char buf[64];
-snprintf(buf, sizeof(buf), "Err: %08lX", resTitle);
-msg = std::string(buf);
-return false;
-}
-msg = "Deleted Title & Ticket!";
-return true;
-}
-void renderUI(GameList& games, int cursor, bool confirmDelete, const std::string& statusMsg) {
-u16 fbW = 0, fbH = 0;
-u8* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
-clearScreen(fb, COL_BG);
-char headerBuf[48];
-snprintf(headerBuf, sizeof(headerBuf), "Games (%d/%d) %s", games.empty() ? 0 : cursor + 1, (int)games.size(), g_ptmStatus.c_str());
-drawMedText(fb, 10, 4, headerBuf, COL_CYAN);
-drawRect(fb, 8, 19, 384, 1, COL_GRAY);
-if (games.empty()) {
-drawMedText(fb, 20, 95, "No SD Games Found.", COL_GRAY);
-} else {
-int maxVisible = 11;
-int startIdx = 0;
-if (cursor >= maxVisible) startIdx = cursor - maxVisible + 1;
-int endIdx = std::min((int)games.size(), startIdx + maxVisible);
-int rowY = 23;
-for (int i = startIdx; i < endIdx; ++i) {
-if (!games[i].smdhResolved) {
-std::string nativeName = readSmdhTitleFromSd(games[i].titleId);
-if (!nativeName.empty()) {
-games[i].name = nativeName;
-}
-games[i].smdhResolved = true;
-}
-bool isSelected = (i == cursor);
-if (isSelected) {
-drawRect(fb, 8, rowY - 1, 384, 14, confirmDelete ? COL_WARN_BG : COL_SEL_BG);
-drawMedText(fb, 10, rowY, ">", COL_YELLOW);
-}
-std::string dispName = games[i].name;
-if (dispName.size() > 30) dispName = dispName.substr(0, 30);
-drawMedText(fb, 26, rowY, dispName, isSelected ? COL_YELLOW : COL_WHITE);
-rowY += 15;
-}
-}
-drawRect(fb, 8, 191, 384, 1, COL_GRAY);
-if (confirmDelete && !games.empty()) {
-drawMedText(fb, 10, 196, "ID:" + games[cursor].titleIdStr, COL_YELLOW);
-drawMedText(fb, 10, 214, "[X]CONFIRM DELETE   [B]Cancel", COL_RED);
-} else {
-        if (!games.empty()) {
-            char idLine[48];
-            if (g_lastSmdhErr != 0) {
-                snprintf(idLine, sizeof(idLine), "ID:%s E:%08lX", games[cursor].titleIdStr.c_str(), g_lastSmdhErr);
-            } else {
-                snprintf(idLine, sizeof(idLine), "ID:%s", games[cursor].titleIdStr.c_str());
+                    Handle fileHandle = 0;
+                    if (R_SUCCEEDED(FSUSER_OpenFile(&fileHandle, extArchive, fsMakePath(PATH_ASCII, fname), FS_OPEN_READ, 0))) {
+                        u64 fileSize = 0;
+                        FSFILE_GetSize(fileHandle, &fileSize);
+
+                        if (fileSize >= 24 && fileSize <= 2 * 1024 * 1024) {
+                            std::vector<u8> buf((size_t)fileSize);
+                            u32 bytesRead = 0;
+                            if (R_SUCCEEDED(FSFILE_Read(fileHandle, &bytesRead, 0, buf.data(), (u32)fileSize))) {
+                                totalScanned += bytesRead / 24;
+
+                                for (size_t offset = 0; offset + 24 <= bytesRead; offset += 4) {
+                                    u64 tid = 0;
+                                    memcpy(&tid, buf.data() + offset, sizeof(u64));
+
+                                    if ((tid >> 32) == 0x00040000ULL && installedMap.count(tid)) {
+                                        u32 w1 = 0, w2 = 0, w3 = 0, w4 = 0;
+                                        memcpy(&w1, buf.data() + offset + 8,  sizeof(u32));
+                                        memcpy(&w2, buf.data() + offset + 12, sizeof(u32));
+                                        memcpy(&w3, buf.data() + offset + 16, sizeof(u32));
+                                        memcpy(&w4, buf.data() + offset + 20, sizeof(u32));
+
+                                        u64 nowMs = osGetTime();
+                                        u32 now3dsSec = (nowMs > 3155673600000ULL)
+                                            ? (u32)((nowMs - 3155673600000ULL) / 1000ULL)
+                                            : 1600000000U;
+                                        u32 maxValidTs = now3dsSec + 86400U;
+
+                                        u32 bestTs = 0;
+                                        u32 candidates[4] = { w1, w2, w3, w4 };
+                                        for (u32 c : candidates) {
+                                            if (c > 315000000U && c <= maxValidTs && c > bestTs) {
+                                                bestTs = c;
+                                            }
+                                        }
+
+                                        if (bestTs == 0) {
+                                            bestTs = (u32)(offset / 4);
+                                        }
+
+                                        if (!lastPlayedTime.count(tid) || bestTs > lastPlayedTime[tid]) {
+                                            lastPlayedTime[tid] = bestTs;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        FSFILE_Close(fileHandle);
+                    }
+                }
             }
-            drawMedText(fb, 10, 196, idLine, COL_GRAY);
+            FSDIR_Close(dirHandle);
+        }
+        FSUSER_CloseArchive(extArchive);
+
+        std::vector<std::pair<u32, u64>> sortedPlayed;
+        for (const auto& kv : lastPlayedTime) {
+            sortedPlayed.push_back({ kv.second, kv.first });
+        }
+        std::sort(sortedPlayed.begin(), sortedPlayed.end(),
+            [](const std::pair<u32, u64>& a, const std::pair<u32, u64>& b) {
+                return a.first > b.first;
+            });
+
+        std::unordered_set<u64> addedSet;
+        for (const auto& item : sortedPlayed) {
+            result.push_back(installedMap[item.second]);
+            addedSet.insert(item.second);
         }
 
-if (!statusMsg.empty()) {
-drawMedText(fb, 10, 214, statusMsg, COL_GREEN);
-} else {
-drawMedText(fb, 10, 214, "[A]Run [X]Del [L/R]Pg [START]Exit", COL_WHITE);
+        g_ptmStatus = "Log:" + std::to_string(sortedPlayed.size()) + "/" + std::to_string(totalScanned);
+
+        for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
+            u64 tid = installedOrder[i];
+            if (!addedSet.count(tid)) {
+                result.push_back(installedMap[tid]);
+                addedSet.insert(tid);
+            }
+        }
+    } else {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "NoExt:%08lX", archRes);
+        g_ptmStatus = std::string(buf);
+        for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
+            result.push_back(installedMap[installedOrder[i]]);
+        }
+    }
+
+    return result;
 }
+bool launchTitle(u64 titleId, std::string& msg) {
+    u8 param[0x300];
+    u8 hmac[0x20];
+    memset(param, 0, sizeof(param));
+    memset(hmac, 0, sizeof(hmac));
+
+    Result res = APT_PrepareToDoApplicationJump(0, titleId, MEDIATYPE_SD);
+    if (R_FAILED(res)) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "Prep Err: %08lX", res);
+        msg = std::string(buf);
+        return false;
+    }
+
+    res = APT_DoApplicationJump(param, sizeof(param), hmac);
+    if (R_FAILED(res)) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "Jump Err: %08lX", res);
+        msg = std::string(buf);
+        return false;
+    }
+    return true;
 }
-gfxFlushBuffers();
-gfxSwapBuffers();
+
+bool deleteTitleAndTicket(u64 titleId, std::string& msg) {
+    Result resTitle = AM_DeleteTitle(MEDIATYPE_SD, titleId);
+    Result resTicket = AM_DeleteTicket(titleId);
+    if (R_FAILED(resTitle) && R_FAILED(resTicket)) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "Err: %08lX", resTitle);
+        msg = std::string(buf);
+        return false;
+    }
+    msg = "Deleted Title & Ticket!";
+    return true;
 }
+
+void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelete, const std::string& statusMsg) {
+    u16 fbW = 0, fbH = 0;
+    u8* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
+    clearScreen(fb, COL_BG);
+
+    char headerBuf[64];
+    snprintf(headerBuf, sizeof(headerBuf), "Games (%d/%d) %s", games.empty() ? 0 : cursor + 1, (int)games.size(), g_ptmStatus.c_str());
+
+    drawMedText(fb, 10, 4, headerBuf, COL_CYAN);
+    drawRect(fb, 8, 19, 384, 1, COL_GRAY);
+
+    if (games.empty()) {
+        drawMedText(fb, 20, 95, "No SD Games Found.", COL_GRAY);
+    } else {
+        int maxVisible = 11;
+        int startIdx = 0;
+        if (cursor >= maxVisible) startIdx = cursor - maxVisible + 1;
+        int endIdx = std::min((int)games.size(), startIdx + maxVisible);
+
+        int rowY = 23;
+        for (int i = startIdx; i < endIdx; ++i) {
+            bool isSelected = (i == cursor);
+            if (isSelected) {
+                drawRect(fb, 8, rowY - 1, 384, 14, confirmDelete ? COL_WARN_BG : COL_SEL_BG);
+                drawMedText(fb, 10, rowY, ">", COL_YELLOW);
+            }
+
+            drawMedText(fb, 26, rowY, games[i].name, isSelected ? COL_YELLOW : COL_WHITE, 388);
+
+            rowY += 15;
+        }
+    }
+
+    drawRect(fb, 8, 191, 384, 1, COL_GRAY);
+
+    if (confirmDelete && !games.empty()) {
+        drawMedText(fb, 10, 196, "ID:" + games[cursor].titleIdStr, COL_YELLOW);
+        drawMedText(fb, 10, 214, "[X]CONFIRM DELETE   [B]Cancel", COL_RED);
+    } else {
+        if (!games.empty()) {
+            drawMedText(fb, 10, 196, "ID:" + games[cursor].titleIdStr, COL_GRAY);
+        }
+        if (!statusMsg.empty()) {
+            drawMedText(fb, 10, 214, statusMsg, COL_GREEN);
+        } else {
+            drawMedText(fb, 10, 214, "[A]Run [X]Del [L/R]Pg [START]Exit", COL_WHITE);
+        }
+    }
+
+    gfxFlushBuffers();
+    gfxSwapBuffers();
+}
+
 int main(int argc, char** argv) {
-gfxInitDefault();
-gfxSetDoubleBuffering(GFX_TOP, true);
-Result amRes = amInit();
-GameList games = R_SUCCEEDED(amRes) ? loadRecentGames() : GameList();
-std::string statusMsg = R_SUCCEEDED(amRes) ? "" : "amInit failed!";
-int cursor = 0;
-bool confirmDelete = false;
-renderUI(games, cursor, confirmDelete, statusMsg);
-while (aptMainLoop()) {
-hidScanInput();
-u32 kDown = hidKeysDown();
-if (kDown & KEY_START) break;
-if (confirmDelete) {
-if (kDown & KEY_X) {
-if (!games.empty() && deleteTitleAndTicket(games[cursor].titleId, statusMsg)) {
-games.erase(games.begin() + cursor);
-if (cursor >= (int)games.size() && cursor > 0) cursor--;
-}
-confirmDelete = false;
-renderUI(games, cursor, confirmDelete, statusMsg);
-} else if (kDown & KEY_B) {
-confirmDelete = false;
-statusMsg = "Canceled.";
-renderUI(games, cursor, confirmDelete, statusMsg);
-}
-} else {
-if ((kDown & KEY_UP) && !games.empty()) {
-cursor = (cursor - 1 + (int)games.size()) % (int)games.size();
-statusMsg.clear();
-renderUI(games, cursor, confirmDelete, statusMsg);
-} else if ((kDown & KEY_DOWN) && !games.empty()) {
-cursor = (cursor + 1) % (int)games.size();
-statusMsg.clear();
-renderUI(games, cursor, confirmDelete, statusMsg);
-} else if ((kDown & KEY_L) && !games.empty()) {
-cursor = std::max(0, cursor - 11);
-statusMsg.clear();
-renderUI(games, cursor, confirmDelete, statusMsg);
-} else if ((kDown & KEY_R) && !games.empty()) {
-cursor = std::min((int)games.size() - 1, cursor + 11);
-statusMsg.clear();
-renderUI(games, cursor, confirmDelete, statusMsg);
-} else if ((kDown & KEY_A) && !games.empty()) {
-statusMsg = "Launching...";
-renderUI(games, cursor, confirmDelete, statusMsg);
-gspWaitForVBlank();
-if (R_SUCCEEDED(amRes)) {
-amExit();
-amRes = -1;
-}
-if (launchTitle(games[cursor].titleId, statusMsg)) {
-while (aptMainLoop()) {
-gspWaitForVBlank();
-}
-break;
-} else {
-amRes = amInit();
-renderUI(games, cursor, confirmDelete, statusMsg);
-}
-} else if ((kDown & KEY_X) && !games.empty()) {
-confirmDelete = true;
-statusMsg.clear();
-renderUI(games, cursor, confirmDelete, statusMsg);
-}
-}
-gspWaitForVBlank();
-}
-if (R_SUCCEEDED(amRes)) amExit();
-gfxExit();
-return 0;
+    gfxInitDefault();
+    gfxSetDoubleBuffering(GFX_TOP, true);
+
+    g_hasSysFont = R_SUCCEEDED(fontEnsureMapped(NULL));
+
+    Result amRes = amInit();
+    auto games = R_SUCCEEDED(amRes) ? loadRecentGames() : decltype(loadRecentGames())();
+    std::string statusMsg = R_SUCCEEDED(amRes) ? "" : "amInit failed!";
+
+    int cursor = 0;
+    bool confirmDelete = false;
+    renderUI(games, cursor, confirmDelete, statusMsg);
+
+    while (aptMainLoop()) {
+        hidScanInput();
+        u32 kDown = hidKeysDown();
+        if (kDown & KEY_START) break;
+
+        if (confirmDelete) {
+            if (kDown & KEY_X) {
+                if (!games.empty() && deleteTitleAndTicket(games[cursor].titleId, statusMsg)) {
+                    games.erase(games.begin() + cursor);
+                    if (cursor >= (int)games.size() && cursor > 0) cursor--;
+                }
+                confirmDelete = false;
+                renderUI(games, cursor, confirmDelete, statusMsg);
+            } else if (kDown & KEY_B) {
+                confirmDelete = false;
+                statusMsg = "Canceled.";
+                renderUI(games, cursor, confirmDelete, statusMsg);
+            }
+        } else {
+            if ((kDown & KEY_UP) && !games.empty()) {
+                cursor = (cursor - 1 + (int)games.size()) % (int)games.size();
+                statusMsg.clear();
+                renderUI(games, cursor, confirmDelete, statusMsg);
+            } else if ((kDown & KEY_DOWN) && !games.empty()) {
+                cursor = (cursor + 1) % (int)games.size();
+                statusMsg.clear();
+                renderUI(games, cursor, confirmDelete, statusMsg);
+            } else if ((kDown & KEY_L) && !games.empty()) {
+                cursor = std::max(0, cursor - 11);
+                statusMsg.clear();
+                renderUI(games, cursor, confirmDelete, statusMsg);
+            } else if ((kDown & KEY_R) && !games.empty()) {
+                cursor = std::min((int)games.size() - 1, cursor + 11);
+                statusMsg.clear();
+                renderUI(games, cursor, confirmDelete, statusMsg);
+            } else if ((kDown & KEY_A) && !games.empty()) {
+                statusMsg = "Launching...";
+                renderUI(games, cursor, confirmDelete, statusMsg);
+                gspWaitForVBlank();
+
+                if (R_SUCCEEDED(amRes)) {
+                    amExit();
+                    amRes = -1;
+                }
+
+                if (launchTitle(games[cursor].titleId, statusMsg)) {
+                    while (aptMainLoop()) {
+                        gspWaitForVBlank();
+                    }
+                    break;
+                } else {
+                    amRes = amInit();
+                    renderUI(games, cursor, confirmDelete, statusMsg);
+                }
+            } else if ((kDown & KEY_X) && !games.empty()) {
+                confirmDelete = true;
+                statusMsg.clear();
+                renderUI(games, cursor, confirmDelete, statusMsg);
+            }
+        }
+        gspWaitForVBlank();
+    }
+
+    if (R_SUCCEEDED(amRes)) amExit();
+    gfxExit();
+    return 0;
 }
