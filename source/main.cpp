@@ -140,118 +140,57 @@ struct GameEntry {
 static Result g_iconErr = 0;
 
 // 自动扫描 SD 卡 Nintendo 3DS 目录并从 NCCH ExeFS 读取 24x24 SMDH 小图标
+// FBI 原版写法：通过 FSUSER_OpenArchive + FSUSER_OpenFile 读取自动解密的 ExeFS:/icon (SMDH)
 bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
-    static std::string cachedContentBase = "";
+    u32 archivePathData[4] = {
+        (u32)(titleId & 0xFFFFFFFF),
+        (u32)(titleId >> 32),
+        MEDIATYPE_SD,
+        0
+    };
+    FS_Path archivePath = { PATH_BINARY, sizeof(archivePathData), archivePathData };
 
-    // 首次调用时自动定位 sdmc:/Nintendo 3DS/<ID0>/<ID1>/title/00040000
-    if (cachedContentBase.empty()) {
-        Handle dir1 = 0;
-        FS_Archive sdmcArch = 0;
-        if (R_SUCCEEDED(FSUSER_OpenArchive(&sdmcArch, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, "")))) {
-            if (R_SUCCEEDED(FSUSER_OpenDirectory(&dir1, sdmcArch, fsMakePath(PATH_ASCII, "/Nintendo 3DS")))) {
-                FS_DirectoryEntry ent1[8];
-                u32 read1 = 0;
-                while (R_SUCCEEDED(FSDIR_Read(dir1, &read1, 8, ent1)) && read1 > 0 && cachedContentBase.empty()) {
-                    for (u32 i = 0; i < read1; ++i) {
-                        if (!(ent1[i].attributes & FS_ATTRIBUTE_DIRECTORY)) continue;
-                        char id0[40] = {0};
-                        for (int k = 0; k < 32 && ent1[i].name[k]; ++k) id0[k] = (char)(ent1[i].name[k] & 0x7F);
-                        if (strlen(id0) != 32) continue;
+    // FBI 源码中使用的 20 字节低路径结构：
+    // [0]=2 (ExeFS), [1]=0, [2]=0, [3]=0x6E6F6369 ("icon"), [4]=0
+    static const u32 filePathData[5] = { 2, 0, 0, 0x6E6F6369, 0 };
+    FS_Path filePath = { PATH_BINARY, sizeof(filePathData), filePathData };
 
-                        std::string p1 = std::string("/Nintendo 3DS/") + id0;
-                        Handle dir2 = 0;
-                        if (R_SUCCEEDED(FSUSER_OpenDirectory(&dir2, sdmcArch, fsMakePath(PATH_ASCII, p1.c_str())))) {
-                            FS_DirectoryEntry ent2[8];
-                            u32 read2 = 0;
-                            while (R_SUCCEEDED(FSDIR_Read(dir2, &read2, 8, ent2)) && read2 > 0 && cachedContentBase.empty()) {
-                                for (u32 j = 0; j < read2; ++j) {
-                                    if (!(ent2[j].attributes & FS_ATTRIBUTE_DIRECTORY)) continue;
-                                    char id1[40] = {0};
-                                    for (int k = 0; k < 32 && ent2[j].name[k]; ++k) id1[k] = (char)(ent2[j].name[k] & 0x7F);
-                                    if (strlen(id1) == 32) {
-                                        cachedContentBase = "sdmc:" + p1 + "/" + id1 + "/title/00040000";
-                                        break;
-                                    }
-                                }
-                            }
-                            FSDIR_Close(dir2);
-                        }
-                    }
-                }
-                FSDIR_Close(dir1);
-            }
-            FSUSER_CloseArchive(sdmcArch);
-        }
+    FS_Archive archive = 0;
+    Result res = FSUSER_OpenArchive(&archive, ARCHIVE_SAVEDATA_AND_CONTENT, archivePath);
+    if (R_FAILED(res)) {
+        g_iconErr = res;
+        return false;
     }
 
-    if (cachedContentBase.empty()) return false;
-
-    char lowTidBuf[16];
-    snprintf(lowTidBuf, sizeof(lowTidBuf), "%08lx", (unsigned long)(titleId & 0xFFFFFFFF));
-    std::string contentDir = cachedContentBase + "/" + lowTidBuf + "/content";
-
-    // 遍历 content 目录下的 .app 文件，寻找包含 "NCCH" 头的 00000000.app 主程序
-    FS_Archive sdmcArch = 0;
-    if (R_FAILED(FSUSER_OpenArchive(&sdmcArch, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, "")))) return false;
-
-    std::string relDir = contentDir.substr(5); // 去掉 "sdmc:"
-    Handle cDir = 0;
-    bool found = false;
-
-    if (R_SUCCEEDED(FSUSER_OpenDirectory(&cDir, sdmcArch, fsMakePath(PATH_ASCII, relDir.c_str())))) {
-        FS_DirectoryEntry ents[16];
-        u32 nRead = 0;
-        while (R_SUCCEEDED(FSDIR_Read(cDir, &nRead, 16, ents)) && nRead > 0 && !found) {
-            for (u32 i = 0; i < nRead; ++i) {
-                char fname[32] = {0};
-                for (int k = 0; k < 24 && ents[i].name[k]; ++k) fname[k] = (char)(ents[i].name[k] & 0x7F);
-                std::string fn(fname);
-                if (fn.size() < 4 || (fn.substr(fn.size() - 4) != ".app" && fn.substr(fn.size() - 4) != ".APP")) continue;
-
-                std::string fullPath = contentDir + "/" + fn;
-                FILE* f = fopen(fullPath.c_str(), "rb");
-                if (!f) continue;
-
-                // 读取 NCCH 头 (偏移 0x100 处为 "NCCH"，0x1A0 为 exefsOffset 单位 0x200 字节)
-                u8 ncchHdr[0x200];
-                if (fread(ncchHdr, 1, 0x200, f) == 0x200 && memcmp(ncchHdr + 0x100, "NCCH", 4) == 0) {
-                    u32 exefsOffsetUnits = 0;
-                    memcpy(&exefsOffsetUnits, ncchHdr + 0x1A0, sizeof(u32));
-                    if (exefsOffsetUnits > 0) {
-                        u64 exefsBase = (u64)exefsOffsetUnits * 0x200ULL;
-                        // 读取 ExeFS 文件表 (最多 10 个条目，每个 16 字节：8字节文件名 + 4字节偏移 + 4字节大小)
-                        u8 exefsHdr[0x200];
-                        if (fseek(f, (long)exefsBase, SEEK_SET) == 0 && fread(exefsHdr, 1, 0x200, f) == 0x200) {
-                            for (int slot = 0; slot < 10; ++slot) {
-                                const u8* entry = exefsHdr + slot * 16;
-                                if (memcmp(entry, "icon", 4) == 0 && entry[4] == 0) {
-                                    u32 iconOff = 0, iconSize = 0;
-                                    memcpy(&iconOff, entry + 8, sizeof(u32));
-                                    memcpy(&iconSize, entry + 12, sizeof(u32));
-                                    if (iconSize >= 0x36C0) {
-                                        u64 smdhPos = exefsBase + 0x200ULL + (u64)iconOff;
-                                        char magic[4] = {0};
-                                        if (fseek(f, (long)smdhPos, SEEK_SET) == 0 && fread(magic, 1, 4, f) == 4 && memcmp(magic, "SMDH", 4) == 0) {
-                                            if (fseek(f, (long)(smdhPos + 0x2040), SEEK_SET) == 0 && fread(outIcon, 1, 0x480, f) == 0x480) {
-                                                found = true;
-                                            }
-                                        }
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                fclose(f);
-                if (found) break;
-            }
-        }
-        FSDIR_Close(cDir);
+    Handle fileHandle = 0;
+    res = FSUSER_OpenFile(&fileHandle, archive, filePath, FS_OPEN_READ, 0);
+    if (R_FAILED(res)) {
+        FSUSER_CloseArchive(archive);
+        g_iconErr = res;
+        return false;
     }
-    FSUSER_CloseArchive(sdmcArch);
-    return found;
+
+    char magic[4] = {0};
+    u32 bytesRead = 0;
+    res = FSFILE_Read(fileHandle, &bytesRead, 0, magic, 4);
+    if (R_FAILED(res) || bytesRead != 4 || memcmp(magic, "SMDH", 4) != 0) {
+        FSFILE_Close(fileHandle);
+        FSUSER_CloseArchive(archive);
+        g_iconErr = R_FAILED(res) ? res : 0xDEAD0001;
+        return false;
+    }
+
+    res = FSFILE_Read(fileHandle, &bytesRead, 0x2040, outIcon, 0x480);
+    FSFILE_Close(fileHandle);
+    FSUSER_CloseArchive(archive);
+
+    if (R_FAILED(res) || bytesRead != 0x480) {
+        g_iconErr = R_FAILED(res) ? res : 0xDEAD0002;
+        return false;
+    }
+    return true;
 }
+
 
 
 
