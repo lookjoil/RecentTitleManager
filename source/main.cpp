@@ -181,7 +181,7 @@ std::string readSmdhTitleFromSd(u64 titleId) {
     }
 
     // 若未读取到 ASCII 标题，保留显示 16 位完整 Title ID（不再显示错误码干扰界面）
-    return formatTitleId(titleId);
+    return "";
 }
 
 std::unordered_map<std::string, std::string> loadCustomNames() {
