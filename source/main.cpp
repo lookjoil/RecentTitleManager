@@ -290,9 +290,12 @@ struct GameEntry {
     u64 titleId;
     std::string titleIdStr;
     std::string name;
+    bool hasCustomName;
+    bool smdhLoaded;
     bool hasIcon;
     u16 smallIcon[24 * 24];
 };
+
 
 bool loadGameSMDHInfo(u64 titleId, u16* outIcon, std::string& outName) {
     u32 archParams[4] = {
@@ -392,26 +395,20 @@ std::vector<GameEntry> loadRecentGames() {
                 if (tid == selfTid || tid == 0x0004000000F3DB50ULL) {
                     continue;
                 }
-                if ((tid >> 32) == 0x00040000ULL) {
-                    std::string tidStr = formatTitleId(tid);
-                    GameEntry entry;
-                    entry.titleId = tid;
-                    entry.titleIdStr = tidStr;
+if ((tid >> 32) == 0x00040000ULL) {
+    std::string tidStr = formatTitleId(tid);
+    GameEntry entry;
+    entry.titleId = tid;
+    entry.titleIdStr = tidStr;
+    entry.hasCustomName = customNames.count(tidStr) > 0;
+    entry.name = entry.hasCustomName ? customNames[tidStr] : tidStr;
+    entry.smdhLoaded = false;
+    entry.hasIcon = false;
 
-                    std::string smdhName;
-                    entry.hasIcon = loadGameSMDHInfo(tid, entry.smallIcon, smdhName);
+    installedMap[tid] = entry;
+    installedOrder.push_back(tid);
+}
 
-                    if (customNames.count(tidStr)) {
-                        entry.name = customNames[tidStr];
-                    } else if (!smdhName.empty()) {
-                        entry.name = smdhName;
-                    } else {
-                        entry.name = tidStr;
-                    }
-
-                    installedMap[tid] = entry;
-                    installedOrder.push_back(tid);
-                }
             }
         }
     }
@@ -586,6 +583,16 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
 
         int rowY = 27; //列表起始坐标
         for (int i = startIdx; i < endIdx; ++i) {
+            // 懒加载：仅当该游戏首次出现在屏幕上时，才读取它的 SMDH 图标与名称
+            if (!games[i].smdhLoaded) {
+                std::string smdhName;
+                games[i].hasIcon = loadGameSMDHInfo(games[i].titleId, games[i].smallIcon, smdhName);
+                if (!games[i].hasCustomName && !smdhName.empty()) {
+                    games[i].name = smdhName;
+                }
+                games[i].smdhLoaded = true;
+            }
+            
             bool isSelected = (i == cursor);
             if (isSelected) {
                 drawRect(fb, 8, rowY - 1, 384, 26, confirmDelete ? COL_WARN_BG : COL_SEL_BG);
