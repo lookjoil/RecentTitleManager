@@ -160,13 +160,18 @@ std::vector<GameEntry> loadRecentGames() {
             }
             s32 fetched = endIndex - startIndex;
             for (s32 i = 0; i < fetched; ++i) {
-                // 直接读取事件结构体前 8 字节，并用掩码提取低 48 位有效 Title ID
-                u64 raw = 0;
-                memcpy(&raw, &events[i], sizeof(u64));
-                // 3DS 游戏本体 Title ID 高 32 位固定为 0x00040000，低 32 位为游戏编号
-                u64 tid = 0x0004000000000000ULL | (raw & 0x00000000FFFFFFFFULL);
-                allHistoryTids.push_back(tid);
+                // PtmPlayEvent 为 16 字节（或 24 字节），扫描其中的 64 位字段提取 00040000xxxxxxxx
+                const u64* words = (const u64*)(&events[i]);
+                size_t wordCount = sizeof(PtmPlayEvent) / sizeof(u64);
+                for (size_t w = 0; w < wordCount; ++w) {
+                    u64 val = words[w];
+                    if ((val >> 32) == 0x00040000ULL) {
+                        allHistoryTids.push_back(val);
+                        break;
+                    }
+                }
             }
+
             startIndex = endIndex;
             if (fetched < batchSize) {
                 break;
