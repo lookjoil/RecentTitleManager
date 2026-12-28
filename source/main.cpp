@@ -157,7 +157,7 @@ void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int max
         return;
     }
 
-    const float scale = 0.62f; //文字大小
+    const float scale = 0.66f; //文字大小
     TGLP_s* tglp = fontGetGlyphInfo(NULL);
     int baselineOffset = (int)(tglp->baselinePos * scale);
 
@@ -184,7 +184,7 @@ void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int max
         if (curX + adv > maxX) break;
 
         int drawX = (int)(curX + gpos.vtxcoord.left + 0.5f);
-        int drawY = y + baselineOffset + (int)(gpos.vtxcoord.top + 0.5f) - 6; //最后这里可以改文字位置
+        int drawY = y + baselineOffset + (int)(gpos.vtxcoord.top + 0.5f) - 9; //最后这里的数字可以改文字上下位置
         drawSysGlyph(fb, drawX, drawY, gpos, c, scale);
 
         curX += adv;
@@ -574,7 +574,7 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
     snprintf(headerBuf, sizeof(headerBuf), "Games (%d/%d) %s", games.empty() ? 0 : cursor + 1, (int)games.size(), g_ptmStatus.c_str());
 
     drawMedText(fb, 10, 4, headerBuf, COL_CYAN);
-    drawRect(fb, 8, 19, 384, 1, COL_GRAY);
+    drawRect(fb, 8, 21, 384, 1, COL_GRAY); // 这里的 第3参数 是顶部分割线的 Y 坐标（想往下移就改大，如 21）
 
     if (games.empty()) {
         drawMedText(fb, 20, 95, "No SD Games Found.", COL_GRAY);
@@ -584,7 +584,7 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
         if (cursor >= maxVisible) startIdx = cursor - maxVisible + 1;
         int endIdx = std::min((int)games.size(), startIdx + maxVisible);
 
-        int rowY = 23;
+        int rowY = 27; //列表起始坐标
         for (int i = startIdx; i < endIdx; ++i) {
             bool isSelected = (i == cursor);
             if (isSelected) {
@@ -599,7 +599,7 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
         }
     }
 
-    drawRect(fb, 8, 191, 384, 1, COL_GRAY);
+    drawRect(fb, 8, 191, 384, 1, COL_GRAY); // 这里的 第3参数 是底部分割线的 Y 坐标（想往下移就改大，如 21）
 
     if (confirmDelete && !games.empty()) {
         drawMedText(fb, 10, 196, "ID:" + games[cursor].titleIdStr, COL_YELLOW);
