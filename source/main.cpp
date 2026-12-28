@@ -141,6 +141,22 @@ void drawSysGlyph(u8* fb, int dstX, int dstY, const fontGlyphPos_s& gpos, Color 
     }
 }
 
+void drawAsciiFallbackChar(u8* fb, int x, int y, char ch, Color c) {
+    const u8* glyph = default_font_bin + ((unsigned char)ch) * 8;
+    for (int row = 0; row < 8; ++row) {
+        u8 bits = glyph[row];
+        int dy0 = (row * 3) / 2;
+        int dy1 = ((row + 1) * 3) / 2;
+        int h = dy1 - dy0;
+        for (int col = 0; col < 8; ++col) {
+            if (bits & (1 << (7 - col))) {
+                int dx0 = (col * 3) / 2;
+                int dx1 = ((col + 1) * 3) / 2;
+                drawRect(fb, x + dx0, y + dy0, dx1 - dx0, h, c);
+            }
+        }
+    }
+}
 void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int maxX = SCREEN_W - 8) {
     if (!g_hasSysFont) {
         int curX = x;
@@ -187,22 +203,6 @@ void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int max
     }
 }
 
-void drawAsciiFallbackChar(u8* fb, int x, int y, char ch, Color c) {
-    const u8* glyph = default_font_bin + ((unsigned char)ch) * 8;
-    for (int row = 0; row < 8; ++row) {
-        u8 bits = glyph[row];
-        int dy0 = (row * 3) / 2;
-        int dy1 = ((row + 1) * 3) / 2;
-        int h = dy1 - dy0;
-        for (int col = 0; col < 8; ++col) {
-            if (bits & (1 << (7 - col))) {
-                int dx0 = (col * 3) / 2;
-                int dx1 = ((col + 1) * 3) / 2;
-                drawRect(fb, x + dx0, y + dy0, dx1 - dx0, h, c);
-            }
-        }
-    }
-}
 
 
 struct SMDHTitle {
