@@ -32,6 +32,9 @@ AccessControlInfo:
   UseExtSaveData                : false # enables ExtData       
   #ExtSaveDataId                : 0xF3DB5 # only set this when the ID is different to the UniqueId
 
+  SharedExtDataAccess:
+    - 0xF000000B
+
   # FS:USER Archive Access Permissions
   # Uncomment as required
   FileSystemAccess:
