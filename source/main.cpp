@@ -437,7 +437,9 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
         drawMedText(fb, 10, 214, "[X]CONFIRM DELETE   [B]Cancel", COL_RED);
     } else {
         if (!games.empty()) {
-            drawMedText(fb, 10, 196, "ID:" + games[cursor].titleIdStr, COL_GRAY);
+            char idBuf[64];
+            snprintf(idBuf, sizeof(idBuf), "ID:%s E:%08lX", games[cursor].titleIdStr.c_str(), (unsigned long)g_iconErr);
+            drawMedText(fb, 10, 196, idBuf, COL_GRAY);
         }
         if (!statusMsg.empty()) {
             drawMedText(fb, 10, 214, statusMsg, COL_GREEN);
@@ -445,12 +447,7 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
             drawMedText(fb, 10, 214, "[A]Run [X]Del [L/R]Pg [START]Exit", COL_WHITE);
         }
     }
-    
-            if (!games.empty()) {
-            char idBuf[64];
-            snprintf(idBuf, sizeof(idBuf), "ID:%s E:%08lX", games[cursor].titleIdStr.c_str(), (unsigned long)g_iconErr);
-            drawMedText(fb, 10, 196, idBuf, COL_GRAY);
-        }
+
 
 
 
