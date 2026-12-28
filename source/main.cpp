@@ -25,6 +25,8 @@ static const Color COL_RED     = {255,  90,  90};
 static const Color COL_SEL_BG  = { 40,  55,  80};
 static const Color COL_WARN_BG = { 90,  25,  25};
 
+static bool g_hasSysFont = false;
+
 void clearScreen(u8* fb, Color c) {
     if (!fb) return;
     for (int i = 0; i < SCREEN_W * SCREEN_H; ++i) {
@@ -50,7 +52,84 @@ void drawRect(u8* fb, int x, int y, int w, int h, Color c) {
     }
 }
 
-void drawMedChar(u8* fb, int x, int y, char ch, Color c) {
+inline void blendPixel(u8* fb, int px, int py, Color c, u8 alpha) {
+    if (!fb || alpha == 0 || px < 0 || px >= SCREEN_W || py < 0 || py >= SCREEN_H) return;
+    int idx = (px * SCREEN_H + (SCREEN_H - 1 - py)) * 3;
+    if (alpha == 255) {
+        fb[idx + 0] = c.b;
+        fb[idx + 1] = c.g;
+        fb[idx + 2] = c.r;
+    } else {
+        u32 a = alpha;
+        u32 inv = 255 - a;
+        fb[idx + 0] = (u8)((c.b * a + fb[idx + 0] * inv) / 255);
+        fb[idx + 1] = (u8)((c.g * a + fb[idx + 1] * inv) / 255);
+        fb[idx + 2] = (u8)((c.r * a + fb[idx + 2] * inv) / 255);
+    }
+}
+
+void drawSysGlyph(u8* fb, int dstX, int dstY, const fontGlyphPos_s& gpos, Color c, float scale) {
+    const u8* sheet = (const u8*)fontGetGlyphSheetTex(NULL, gpos.sheetIndex);
+    if (!sheet) return;
+
+    TGLP_s* tglp = fontGetGlyphInfo(NULL);
+    int sheetW = tglp->sheetWidth;
+    int sheetH = tglp->sheetHeight;
+    if (sheetW <= 0 || sheetH <= 0) return;
+
+    int srcX0 = (int)(gpos.texcoord.left   * sheetW + 0.5f);
+    int srcX1 = (int)(gpos.texcoord.right  * sheetW + 0.5f);
+    int srcY0 = (int)((1.0f - gpos.texcoord.top)    * sheetH + 0.5f);
+    int srcY1 = (int)((1.0f - gpos.texcoord.bottom) * sheetH + 0.5f);
+
+    if (srcX0 > srcX1) std::swap(srcX0, srcX1);
+    if (srcY0 > srcY1) std::swap(srcY0, srcY1);
+
+    int gw = srcX1 - srcX0;
+    int gh = srcY1 - srcY0;
+    if (gw <= 0 || gh <= 0) return;
+
+    int drawW = std::max(1, (int)(gw * scale + 0.5f));
+    int drawH = std::max(1, (int)(gh * scale + 0.5f));
+
+    static const u8 tileOrder[64] = {
+         0,  1,  4,  5, 16, 17, 20, 21,
+         2,  3,  6,  7, 18, 19, 22, 23,
+         8,  9, 12, 13, 24, 25, 28, 29,
+        10, 11, 14, 15, 26, 27, 30, 31,
+        32, 33, 36, 37, 48, 49, 52, 53,
+        34, 35, 38, 39, 50, 51, 54, 55,
+        40, 41, 44, 45, 56, 57, 60, 61,
+        42, 43, 46, 47, 58, 59, 62, 63
+    };
+
+    int tilesPerRow = sheetW / 8;
+
+    for (int dy = 0; dy < drawH; ++dy) {
+        int sy = srcY0 + (dy * gh) / drawH;
+        if (sy < 0 || sy >= sheetH) continue;
+        int ty = sy / 8;
+        int py = sy % 8;
+
+        for (int dx = 0; dx < drawW; ++dx) {
+            int sx = srcX0 + (dx * gw) / drawW;
+            if (sx < 0 || sx >= sheetW) continue;
+            int tx = sx / 8;
+            int px = sx % 8;
+
+            int tileIdx = ty * tilesPerRow + tx;
+            int inTile = tileOrder[py * 8 + px];
+
+            u8 byteVal = sheet[tileIdx * 32 + (inTile >> 1)];
+            u8 a4 = (inTile & 1) ? (byteVal >> 4) : (byteVal & 0x0F);
+            if (a4 > 0) {
+                blendPixel(fb, dstX + dx, dstY + dy, c, a4 * 17);
+            }
+        }
+    }
+}
+
+void drawAsciiFallbackChar(u8* fb, int x, int y, char ch, Color c) {
     const u8* glyph = default_font_bin + ((unsigned char)ch) * 8;
     for (int row = 0; row < 8; ++row) {
         u8 bits = glyph[row];
@@ -67,23 +146,55 @@ void drawMedChar(u8* fb, int x, int y, char ch, Color c) {
     }
 }
 
-void drawMedText(u8* fb, int x, int y, const std::string& text, Color c) {
-    int curX = x;
-    for (char ch : text) {
-        if (curX + 12 > SCREEN_W) break;
-        drawMedChar(fb, curX, y, ch, c);
-        curX += 12;
+void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int maxX = SCREEN_W - 10) {
+    if (!g_hasSysFont) {
+        int curX = x;
+        for (char ch : text) {
+            if (curX + 12 > maxX) break;
+            drawAsciiFallbackChar(fb, curX, y, ch, c);
+            curX += 12;
+        }
+        return;
+    }
+
+    const float scale = 0.52f;
+    TGLP_s* tglp = fontGetGlyphInfo(NULL);
+    int baselineOffset = (int)(tglp->baselinePos * scale);
+
+    const uint8_t* p = (const uint8_t*)text.c_str();
+    float curX = (float)x;
+
+    while (*p) {
+        uint32_t codepoint = 0;
+        ssize_t units = decode_utf8(&codepoint, p);
+        if (units <= 0) {
+            p++;
+            continue;
+        }
+        p += units;
+
+        if (codepoint == '\r' || codepoint == '\n') continue;
+
+        int glyphIdx = fontGlyphIndexFromCodePoint(NULL, codepoint);
+        fontGlyphPos_s gpos;
+        fontCalcGlyphPos(&gpos, NULL, glyphIdx, GLYPH_POS_CALC_VTXCOORD, scale, scale);
+
+        float adv = gpos.xAdvance;
+        if (adv <= 0.1f) adv = 12.0f * scale;
+        if (curX + adv > maxX) break;
+
+        int drawX = (int)(curX + gpos.vtxcoord.left + 0.5f);
+        int drawY = y + baselineOffset + (int)(gpos.vtxcoord.top + 0.5f);
+        drawSysGlyph(fb, drawX, drawY, gpos, c, scale);
+
+        curX += adv;
     }
 }
-
-// 绘制 24x24 RGB565 Morton 瓦片图标（缩放为 14x14 适配列表行高）
-// 原生 24x24 RGB565 Morton 瓦片图标绘制（1:1 像素无损渲染）
 void drawSmallIcon(u8* fb, int dstX, int dstY, const u16* iconData, bool hasIcon) {
     const int iconSize = 24;
     if (!hasIcon || !iconData) {
-        // 未读取到图标时画暗红色边框，方便与已读取的图标区分
-        drawRect(fb, dstX, dstY, iconSize, iconSize, {120, 40, 40});
-        drawRect(fb, dstX + 2, dstY + 2, iconSize - 4, iconSize - 4, {35, 25, 30});
+        drawRect(fb, dstX, dstY, iconSize, iconSize, {55, 65, 85});
+        drawRect(fb, dstX + 2, dstY + 2, iconSize - 4, iconSize - 4, {35, 42, 56});
         return;
     }
 
@@ -98,7 +209,6 @@ void drawSmallIcon(u8* fb, int dstX, int dstY, const u16* iconData, bool hasIcon
         42, 43, 46, 47, 58, 59, 62, 63
     };
 
-    // 24x24 图标由 3x3 个 8x8 瓦片组成，1:1 逐像素输出
     for (int sy = 0; sy < iconSize; ++sy) {
         int py = dstY + sy;
         if (py < 0 || py >= SCREEN_H) continue;
@@ -127,61 +237,113 @@ void drawSmallIcon(u8* fb, int dstX, int dstY, const u16* iconData, bool hasIcon
     }
 }
 
+std::string decodeUtf16LeToUtf8(const u8* rawBytes, size_t maxChars) {
+    std::string out;
+    out.reserve(maxChars * 3);
+
+    for (size_t i = 0; i < maxChars; ++i) {
+        u16 ch = (u16)(rawBytes[i * 2] | (rawBytes[i * 2 + 1] << 8));
+        if (ch == 0x0000) break;
+
+        if (ch == '\n' || ch == '\r' || ch == '\t') {
+            out.push_back(' ');
+            continue;
+        }
+
+        u32 cp = ch;
+        if (ch >= 0xD800 && ch <= 0xDBFF && (i + 1) < maxChars) {
+            u16 low = (u16)(rawBytes[(i + 1) * 2] | (rawBytes[(i + 1) * 2 + 1] << 8));
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                cp = 0x10000 + (((u32)(ch - 0xD800) << 10) | (u32)(low - 0xDC00));
+                i++;
+            } else {
+                continue;
+            }
+        } else if (ch >= 0xDC00 && ch <= 0xDFFF) {
+            continue;
+        }
+
+        if (cp < 0x80) {
+            out.push_back((char)cp);
+        } else if (cp < 0x800) {
+            out.push_back((char)(0xC0 | (cp >> 6)));
+            out.push_back((char)(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            out.push_back((char)(0xE0 | (cp >> 12)));
+            out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back((char)(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back((char)(0xF0 | (cp >> 18)));
+            out.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back((char)(0x80 | (cp & 0x3F)));
+        }
+    }
+
+    size_t first = out.find_first_not_of(' ');
+    if (first == std::string::npos) return "";
+    size_t last = out.find_last_not_of(' ');
+    return out.substr(first, last - first + 1);
+}
 
 struct GameEntry {
     u64 titleId;
     std::string titleIdStr;
     std::string name;
     bool hasIcon;
-    u16 smallIcon[24 * 24]; // 1152 字节
+    u16 smallIcon[24 * 24];
 };
 
-// 从游戏 SMDH 的 0x2040 偏移处直接读取 24x24 小图标
-static Result g_iconErr = 0;
-
-// 自动扫描 SD 卡 Nintendo 3DS 目录并从 NCCH ExeFS 读取 24x24 SMDH 小图标
-// libctru / FBI 源码中实际使用的精确结构体：
-bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
+bool loadGameSMDHInfo(u64 titleId, u16* outIcon, std::string& outName) {
     u32 archParams[4] = {
         (u32)(titleId & 0xFFFFFFFF),
         (u32)(titleId >> 32),
         MEDIATYPE_SD,
         0
     };
-    // 保持 { 0, 0, 2, 0x6E6F6369, 0 }，这个路径已经 100% 正确打开了 ExeFS:/icon！
     u32 iconLowPath[5] = { 0, 0, 2, 0x6E6F6369, 0 };
     FS_Path aPath = { PATH_BINARY, sizeof(archParams), archParams };
     FS_Path fPath = { PATH_BINARY, sizeof(iconLowPath), iconLowPath };
 
     Handle fh = 0;
     Result res = FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, aPath, fPath, FS_OPEN_READ, 0);
-    if (R_FAILED(res)) {
-        g_iconErr = res;
-        return false;
-    }
+    if (R_FAILED(res)) return false;
 
-    // 关键修复 (0xE0C046F9)：ExeFS 文件必须一次性完整读取整个 SMDH (0x36C0 字节)，不能分段读取！
     static u8 smdhBuf[0x36C0];
     u32 bytesRead = 0;
     res = FSFILE_Read(fh, &bytesRead, 0, smdhBuf, 0x36C0);
     FSFILE_Close(fh);
 
     if (R_FAILED(res) || bytesRead != 0x36C0 || memcmp(smdhBuf, "SMDH", 4) != 0) {
-        g_iconErr = R_FAILED(res) ? res : 0xDEAD0001;
         return false;
     }
 
-    // 从完整 SMDH 缓冲区偏移 0x2040 处复制 24x24 小图标 (0x480 字节)
     memcpy(outIcon, smdhBuf + 0x2040, 0x480);
+
+    static const int langPriority[] = { 6, 11, 1, 0, 2, 3, 4, 5, 7, 8, 9, 10, 12, 13, 14, 15 };
+
+    for (int lang : langPriority) {
+        const u8* titleSlot = smdhBuf + 0x08 + lang * 0x200;
+        std::string title = decodeUtf16LeToUtf8(titleSlot, 0x40);
+        if (!title.empty()) {
+            outName = title;
+            break;
+        }
+    }
+
+    if (outName.empty()) {
+        for (int lang : langPriority) {
+            const u8* longTitleSlot = smdhBuf + 0x08 + lang * 0x200 + 0x80;
+            std::string title = decodeUtf16LeToUtf8(longTitleSlot, 0x80);
+            if (!title.empty()) {
+                outName = title;
+                break;
+            }
+        }
+    }
+
     return true;
 }
-
-
-
-
-
-
-
 std::unordered_map<std::string, std::string> loadCustomNames() {
     std::unordered_map<std::string, std::string> map;
     FILE* f = fopen("sdmc:/3ds/titles.txt", "r");
@@ -210,6 +372,7 @@ std::string formatTitleId(u64 tid) {
 }
 
 static std::string g_ptmStatus = "";
+
 std::vector<GameEntry> loadRecentGames() {
     std::vector<GameEntry> result;
     auto customNames = loadCustomNames();
@@ -231,12 +394,21 @@ std::vector<GameEntry> loadRecentGames() {
                 }
                 if ((tid >> 32) == 0x00040000ULL) {
                     std::string tidStr = formatTitleId(tid);
-                    std::string dispName = customNames.count(tidStr) ? customNames[tidStr] : tidStr;
                     GameEntry entry;
                     entry.titleId = tid;
                     entry.titleIdStr = tidStr;
-                    entry.name = dispName;
-                    entry.hasIcon = loadGameSmallIcon(tid, entry.smallIcon);
+
+                    std::string smdhName;
+                    entry.hasIcon = loadGameSMDHInfo(tid, entry.smallIcon, smdhName);
+
+                    if (customNames.count(tidStr)) {
+                        entry.name = customNames[tidStr];
+                    } else if (!smdhName.empty()) {
+                        entry.name = smdhName;
+                    } else {
+                        entry.name = tidStr;
+                    }
+
                     installedMap[tid] = entry;
                     installedOrder.push_back(tid);
                 }
@@ -398,7 +570,7 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
     u8* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
     clearScreen(fb, COL_BG);
 
-    char headerBuf[48];
+    char headerBuf[64];
     snprintf(headerBuf, sizeof(headerBuf), "Games (%d/%d) %s", games.empty() ? 0 : cursor + 1, (int)games.size(), g_ptmStatus.c_str());
 
     drawMedText(fb, 10, 4, headerBuf, COL_CYAN);
@@ -420,17 +592,11 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
                 drawMedText(fb, 10, rowY + 6, ">", COL_YELLOW);
             }
 
-            // 原生 24x24 图标 (x = 24)
             drawSmallIcon(fb, 24, rowY, games[i].smallIcon, games[i].hasIcon);
-
-            // 游戏名称右移至 x = 54，垂直居中 (rowY + 6)
-            std::string dispName = games[i].name;
-            if (dispName.size() > 28) dispName = dispName.substr(0, 28);
-            drawMedText(fb, 54, rowY + 6, dispName, isSelected ? COL_YELLOW : COL_WHITE);
+            drawMedText(fb, 54, rowY + 6, games[i].name, isSelected ? COL_YELLOW : COL_WHITE, 388);
 
             rowY += 27;
         }
-
     }
 
     drawRect(fb, 8, 191, 384, 1, COL_GRAY);
@@ -440,9 +606,7 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
         drawMedText(fb, 10, 214, "[X]CONFIRM DELETE   [B]Cancel", COL_RED);
     } else {
         if (!games.empty()) {
-            char idBuf[64];
-            snprintf(idBuf, sizeof(idBuf), "ID:%s E:%08lX", games[cursor].titleIdStr.c_str(), (unsigned long)g_iconErr);
-            drawMedText(fb, 10, 196, idBuf, COL_GRAY);
+            drawMedText(fb, 10, 196, "ID:" + games[cursor].titleIdStr, COL_GRAY);
         }
         if (!statusMsg.empty()) {
             drawMedText(fb, 10, 214, statusMsg, COL_GREEN);
@@ -451,9 +615,6 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
         }
     }
 
-
-
-
     gfxFlushBuffers();
     gfxSwapBuffers();
 }
@@ -461,6 +622,8 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
 int main(int argc, char** argv) {
     gfxInitDefault();
     gfxSetDoubleBuffering(GFX_TOP, true);
+
+    g_hasSysFont = R_SUCCEEDED(fontEnsureMapped());
 
     Result amRes = amInit();
     auto games = R_SUCCEEDED(amRes) ? loadRecentGames() : decltype(loadRecentGames())();
@@ -498,11 +661,11 @@ int main(int argc, char** argv) {
                 statusMsg.clear();
                 renderUI(games, cursor, confirmDelete, statusMsg);
             } else if ((kDown & KEY_L) && !games.empty()) {
-                cursor = std::max(0, cursor - 11);
+                cursor = std::max(0, cursor - 6);
                 statusMsg.clear();
                 renderUI(games, cursor, confirmDelete, statusMsg);
             } else if ((kDown & KEY_R) && !games.empty()) {
-                cursor = std::min((int)games.size() - 1, cursor + 11);
+                cursor = std::min((int)games.size() - 1, cursor + 6);
                 statusMsg.clear();
                 renderUI(games, cursor, confirmDelete, statusMsg);
             } else if ((kDown & KEY_A) && !games.empty()) {
