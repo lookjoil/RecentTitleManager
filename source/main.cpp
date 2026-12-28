@@ -157,7 +157,7 @@ void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int max
         return;
     }
 
-    const float scale = 0.52f;
+    const float scale = 0.62f; //文字大小
     TGLP_s* tglp = fontGetGlyphInfo(NULL);
     int baselineOffset = (int)(tglp->baselinePos * scale);
 
@@ -184,7 +184,7 @@ void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int max
         if (curX + adv > maxX) break;
 
         int drawX = (int)(curX + gpos.vtxcoord.left + 0.5f);
-        int drawY = y + baselineOffset + (int)(gpos.vtxcoord.top + 0.5f) - 6;
+        int drawY = y + baselineOffset + (int)(gpos.vtxcoord.top + 0.5f) - 6; //最后这里可以改文字位置
         drawSysGlyph(fb, drawX, drawY, gpos, c, scale);
 
         curX += adv;
