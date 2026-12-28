@@ -45,8 +45,8 @@ AccessControlInfo:
    #- Boss
    - DirectSdmc
    #- Core
-   #- CtrNandRo
-   #- CtrNandRw
+   - CtrNandRo
+   - CtrNandRw
    #- CtrNandRoWrite
    #- CategorySystemSettings
    #- CardBoard
@@ -56,7 +56,7 @@ AccessControlInfo:
    #- SaveDataMove
    #- Shop
    - Shell
-   #- CategoryHomeMenu
+   - CategoryHomeMenu
 
   # Process Settings
   MemoryType                    : Application # Application/System/Base
