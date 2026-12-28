@@ -141,9 +141,9 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
 
 static Result g_lastSmdhErr = 0;
 
-// 标准 16字节 archData + 20字节 {0, 0, 2, "icon", 0} + ARCHIVE_SAVEDATA_AND_CONTENT
+// 精确 16字节 archData + 12字节 fileData ({2, "icon", 0}) + ARCHIVE_SAVEDATA_AND_CONTENT
 std::string readSmdhTitleFromSd(u64 titleId) {
-    // 1. 16 字节 (4个u32): [TitleID低32位, TitleID高32位, MediaType, 0]
+    // 1. ARCHIVE_SAVEDATA_AND_CONTENT 标准 16 字节路径: [TitleID低32位, TitleID高32位, MediaType, 0]
     u32 archData[4] = {
         (u32)(titleId & 0xFFFFFFFFULL),
         (u32)((titleId >> 32) & 0xFFFFFFFFULL),
@@ -152,18 +152,12 @@ std::string readSmdhTitleFromSd(u64 titleId) {
     };
     FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
 
-    // ExeFS 正确 20 字节二进制路径: [u32 type=2 (ExeFS), u32 "icon" (0x6E6F6369), 0, 0, 0]
-    u32 fileData[5] = { 2, 0x6E6F6369, 0, 0, 0 };
-
+    // 2. ExeFS 文件标准 12 字节路径: [u32 type=2, 8字节文件名 "icon\0\0\0\0"]
+    u32 fileData[3] = { 2, 0x6E6F6369, 0 };
     FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
 
     Handle fh = 0;
-    Result openRes = FSUSER_OpenFileDirectly(&fh, (FS_ArchiveID)0x2345678E, archPath, filePath, FS_OPEN_READ, 0);
-    if (R_FAILED(openRes)) {
-        FS_Path archPath12 = { PATH_BINARY, 12, archData };
-        openRes = FSUSER_OpenFileDirectly(&fh, (FS_ArchiveID)0x2345678E, archPath12, filePath, FS_OPEN_READ, 0);
-    }
-
+    Result openRes = FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePath, FS_OPEN_READ, 0);
     if (R_SUCCEEDED(openRes)) {
         static u8 smdh[0x2010];
         u32 bytesRead = 0;
@@ -197,7 +191,6 @@ std::string readSmdhTitleFromSd(u64 titleId) {
 
     return "";
 }
-
 
 
 
