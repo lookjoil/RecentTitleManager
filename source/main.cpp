@@ -141,8 +141,9 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
 
 static Result g_lastSmdhErr = 0;
 
-// 自动遍历 ContentIndex (0~4) 读取已安装游戏的 SMDH 标题（路径与权限已完全打通）
+// 正确组合：archData = {MEDIATYPE_SD, lowTid, highTid, 0} + fileData = {2 (ExeFS), "icon", 0, 0, 0}
 std::string readSmdhTitleFromSd(u64 titleId) {
+    // 1. 16 字节归档路径: [MediaType, TitleID低32位, TitleID高32位, 0]
     u32 archData[4] = {
         (u32)MEDIATYPE_SD,
         (u32)(titleId & 0xFFFFFFFFULL),
@@ -151,41 +152,38 @@ std::string readSmdhTitleFromSd(u64 titleId) {
     };
     FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
 
-    // 遍历前 5 个内容分区索引（部分游戏主程序分区 Index 不为 0）
-    for (u32 contentIdx = 0; contentIdx < 5; ++contentIdx) {
-        u32 fileData[5] = { 0, contentIdx, 2, 0x6E6F6369, 0 };
-        FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
+    // 2. 20 字节低位路径: [2 (ExeFS类型), "icon" (0x6E6F6369), 0, 0, 0]
+    u32 fileData[5] = { 2, 0x6E6F6369, 0, 0, 0 };
+    FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
 
-        Handle fh = 0;
-        Result openRes = FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePath, FS_OPEN_READ, 0);
-        if (R_SUCCEEDED(openRes)) {
-            static u8 smdh[0x2010];
-            u32 bytesRead = 0;
-            Result readRes = FSFILE_Read(fh, &bytesRead, 0, smdh, sizeof(smdh));
-            FSFILE_Close(fh);
+    Handle fh = 0;
+    Result openRes = FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePath, FS_OPEN_READ, 0);
+    if (R_SUCCEEDED(openRes)) {
+        static u8 smdh[0x2010];
+        u32 bytesRead = 0;
+        Result readRes = FSFILE_Read(fh, &bytesRead, 0, smdh, sizeof(smdh));
+        FSFILE_Close(fh);
 
-            if (R_SUCCEEDED(readRes) && bytesRead >= 0x2010 && memcmp(smdh, "SMDH", 4) == 0) {
-                g_lastSmdhErr = 0;
-                int langs[] = { 1, 0, 2, 3, 4, 5, 11, 6 };
-                for (int l : langs) {
-                    const u16* shortTitle = (const u16*)(smdh + 0x08 + l * 0x200);
-                    std::string ascii = utf16ToAscii(shortTitle, 0x40);
-                    if (!ascii.empty()) {
-                        return ascii;
-                    }
+        if (R_SUCCEEDED(readRes) && bytesRead >= 0x2010 && memcmp(smdh, "SMDH", 4) == 0) {
+            g_lastSmdhErr = 0;
+            int langs[] = { 1, 0, 2, 3, 4, 5, 11, 6 };
+            for (int l : langs) {
+                const u16* shortTitle = (const u16*)(smdh + 0x08 + l * 0x200);
+                std::string ascii = utf16ToAscii(shortTitle, 0x40);
+                if (!ascii.empty()) {
+                    return ascii;
                 }
-                // 已成功读出 SMDH，但 16 个语言区全为纯汉字（无 ASCII 字符），跳出循环走 ProductCode 兜底
-                g_lastSmdhErr = 0;
-                break;
-            } else {
-                g_lastSmdhErr = readRes;
             }
+            // 已成功读取 SMDH，但 16 个语言区全为纯汉字（无 ASCII 字符），走下方 ProductCode 兜底
+            g_lastSmdhErr = 0;
         } else {
-            g_lastSmdhErr = openRes;
+            g_lastSmdhErr = readRes;
         }
+    } else {
+        g_lastSmdhErr = openRes;
     }
 
-    // 兜底：若为纯中文汉化无 ASCII 标题或加密种子缺失，显示 [CTR-P-XXXX]
+    // 兜底：若为纯中文汉化无 ASCII 标题，继续显示直观的 [CTR-P-XXXX] 产品代号
     char prodCode[16] = {0};
     if (R_SUCCEEDED(AM_GetTitleProductCode(MEDIATYPE_SD, titleId, prodCode)) && prodCode[0] != 0) {
         char buf[32];
@@ -195,6 +193,7 @@ std::string readSmdhTitleFromSd(u64 titleId) {
 
     return "";
 }
+
 
 
 
