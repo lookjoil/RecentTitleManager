@@ -166,23 +166,45 @@ std::vector<GameEntry> loadRecentGames() {
                         u64 fileSize = 0;
                         FSFILE_GetSize(fileHandle, &fileSize);
 
-                        // 仅解析按 24 字节对齐的官方详细游玩时间日志 (pld.dat)
-                        if (fileSize >= 24 && (fileSize % 24 == 0) && fileSize <= 2 * 1024 * 1024) {
+                        if (fileSize >= 32 && fileSize <= 2 * 1024 * 1024) {
                             std::vector<u8> buf((size_t)fileSize);
                             u32 bytesRead = 0;
                             if (R_SUCCEEDED(FSFILE_Read(fileHandle, &bytesRead, 0, buf.data(), (u32)fileSize))) {
-                                size_t recCount = bytesRead / 24;
-                                totalRecords += recCount;
-                                for (size_t i = 0; i < recCount; ++i) {
-                                    u64 tid = 0;
-                                    u32 ts = 0;
-                                    // 官方 pld.dat 每条 24 字节: [0..7]=TitleID, [8..11]=游玩秒数, [12..15]=时间戳
-                                    memcpy(&tid, buf.data() + i * 24 + 0, sizeof(u64));
-                                    memcpy(&ts,  buf.data() + i * 24 + 12, sizeof(u32));
+                                // 情况 A：带 8 字节文件头的汇总表 (psd.dat: 8 + N * 24 字节)
+                                // 每条 24 字节: [0..7]=TitleID, [8..11]=总游玩秒数, [12..15]=游玩次数, [16..19]=首次游玩时间, [20..23]=最后游玩时间
+                                if ((bytesRead - 8) % 24 == 0) {
+                                    size_t recCount = (bytesRead - 8) / 24;
+                                    totalRecords += recCount;
+                                    for (size_t i = 0; i < recCount; ++i) {
+                                        size_t base = 8 + i * 24;
+                                        u64 tid = 0;
+                                        u32 lastTs = 0;
+                                        memcpy(&tid,    buf.data() + base + 0,  sizeof(u64));
+                                        memcpy(&lastTs, buf.data() + base + 20, sizeof(u32));
 
-                                    if (installedMap.count(tid)) {
-                                        if (!lastPlayedTime.count(tid) || ts > lastPlayedTime[tid]) {
-                                            lastPlayedTime[tid] = ts;
+                                        if (installedMap.count(tid)) {
+                                            if (!lastPlayedTime.count(tid) || lastTs > lastPlayedTime[tid]) {
+                                                lastPlayedTime[tid] = lastTs;
+                                            }
+                                        }
+                                    }
+                                }
+                                // 情况 B：无文件头的流水日志 (pld.dat: N * 24 字节)
+                                // 每条 24 字节: [0..7]=TitleID, [8..11]=游玩秒数, [12..15]=时间戳
+                                else if (bytesRead % 24 == 0) {
+                                    size_t recCount = bytesRead / 24;
+                                    totalRecords += recCount;
+                                    for (size_t i = 0; i < recCount; ++i) {
+                                        size_t base = i * 24;
+                                        u64 tid = 0;
+                                        u32 ts = 0;
+                                        memcpy(&tid, buf.data() + base + 0,  sizeof(u64));
+                                        memcpy(&ts,  buf.data() + base + 12, sizeof(u32));
+
+                                        if (installedMap.count(tid)) {
+                                            if (!lastPlayedTime.count(tid) || ts > lastPlayedTime[tid]) {
+                                                lastPlayedTime[tid] = ts;
+                                            }
                                         }
                                     }
                                 }
