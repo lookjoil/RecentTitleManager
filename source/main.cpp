@@ -139,7 +139,7 @@ std::vector<GameEntry> loadRecentGames() {
     std::unordered_set<u64> addedSet;
     int matchedPlayCount = 0;
 
-    // 2. 读取 ptm:play 游玩历史（清除 PtmPlayEvent 高位事件标记以精确匹配 Title ID）
+    // 2. 读取 ptm:play 游玩历史
     Result ptmRes = ptmPlaysInit();
     if (R_SUCCEEDED(ptmRes)) {
         std::vector<u64> allHistoryTids;
@@ -155,10 +155,11 @@ std::vector<GameEntry> loadRecentGames() {
             }
             s32 fetched = endIndex - startIndex;
             for (s32 i = 0; i < fetched; ++i) {
-                // 关键修复：PtmPlayEvent 高字节包含事件类型掩码，用 0x000FFFFFFFFFFFFFULL 提取纯 Title ID
-                u64 rawVal = *(const u64*)(&events[i]);
-                u64 cleanTid = rawVal & 0x000FFFFFFFFFFFFFULL;
-                allHistoryTids.push_back(cleanTid);
+                // 关键修复：PtmPlayEvent 中 64 位 Title ID 位于第 4 字节偏移处（跳过前 4 字节 flags）
+                const u8* rawPtr = (const u8*)(&events[i]);
+                u64 tid = 0;
+                memcpy(&tid, rawPtr + 4, sizeof(u64));
+                allHistoryTids.push_back(tid);
             }
             startIndex = endIndex;
             if (fetched < batchSize) {
@@ -183,7 +184,7 @@ std::vector<GameEntry> loadRecentGames() {
         g_ptmStatus = std::string(buf);
     }
 
-    // 3. 从未在“回忆记录册”中启动过的游戏，按安装顺序从新到旧补充在列表后半部分
+    // 3. 从未启动过的游戏，按安装顺序从新到旧补充在列表后半部分
     for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
         u64 tid = installedOrder[i];
         if (!addedSet.count(tid)) {
@@ -194,7 +195,6 @@ std::vector<GameEntry> loadRecentGames() {
 
     return result;
 }
-
 
 
 // 直接运行选中的游戏 (通过 3DS APT 应用跳转服务)
@@ -240,8 +240,9 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
     u8* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
     clearScreen(fb, COL_BG);
 
-    char headerBuf[40];
+    char headerBuf[48];
     snprintf(headerBuf, sizeof(headerBuf), "Games (%d/%d) %s", games.empty() ? 0 : cursor + 1, (int)games.size(), g_ptmStatus.c_str());
+
 
     drawMedText(fb, 10, 4, headerBuf, COL_CYAN);
     drawRect(fb, 8, 19, 384, 1, COL_GRAY);
