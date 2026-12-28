@@ -235,6 +235,8 @@ std::string utf16ToUtf8Clean(const u16* utf16, size_t maxChars) {
 }
 
 // 尝试从指定介质 (MEDIATYPE_SD / MEDIATYPE_NAND) 读取 SMDH
+static Result g_lastSmdhErr = 0;
+
 bool tryReadSMDH(u64 titleId, FS_MediaType mediaType, SMDH& outSmdh) {
     u32 archivePathData[4] = {
         (u32)mediaType,
@@ -244,25 +246,36 @@ bool tryReadSMDH(u64 titleId, FS_MediaType mediaType, SMDH& outSmdh) {
     };
     FS_Path archivePath = { PATH_BINARY, sizeof(archivePathData), archivePathData };
 
-    // 方式 A：标准 ExeFS icon 路径 { 2 (ExeFS), 0, 0x00000000 ("icon"), 0, 0 }
-    static const u32 filePathDataA[5] = { 2, 0, 0x00000000, 0, 0 };
-    FS_Path filePathA = { PATH_BINARY, sizeof(filePathDataA), filePathDataA };
+    // 3DS 标准 ExeFS 低路径结构体 (严格 20 字节):
+    // type = 2 (ExeFS), index = 0, name = "icon\0\0\0\0" (0x6E6F6369)
+    struct __attribute__((packed)) ExeFsLowPath {
+        u32 type;
+        u32 index;
+        char name[12];
+    };
+    ExeFsLowPath lowPathData;
+    memset(&lowPathData, 0, sizeof(lowPathData));
+    lowPathData.type = 2; // ExeFS
+    memcpy(lowPathData.name, "icon", 4);
+
+    FS_Path filePath = { PATH_BINARY, sizeof(lowPathData), &lowPathData };
 
     Handle fileHandle = 0;
-    Result res = FSUSER_OpenFileDirectly(&fileHandle, ARCHIVE_SAVEDATA_AND_CONTENT, archivePath, filePathA, FS_OPEN_READ, 0);
-
-    // 方式 B：部分汉化/自制 CIA 使用字符串低路径 "/icon"
+    Result res = FSUSER_OpenFileDirectly(&fileHandle, ARCHIVE_SAVEDATA_AND_CONTENT, archivePath, filePath, FS_OPEN_READ, 0);
     if (R_FAILED(res)) {
-        res = FSUSER_OpenFileDirectly(&fileHandle, ARCHIVE_SAVEDATA_AND_CONTENT, archivePath, fsMakePath(PATH_ASCII, "/icon"), FS_OPEN_READ, 0);
+        g_lastSmdhErr = res;
+        return false;
     }
-
-    if (R_FAILED(res)) return false;
 
     u32 bytesRead = 0;
     res = FSFILE_Read(fileHandle, &bytesRead, 0, &outSmdh, sizeof(SMDH));
     FSFILE_Close(fileHandle);
 
-    return R_SUCCEEDED(res) && bytesRead == sizeof(SMDH) && memcmp(outSmdh.magic, "SMDH", 4) == 0;
+    if (R_FAILED(res) || bytesRead != sizeof(SMDH) || memcmp(smdh.magic, "SMDH", 4) != 0) {
+        g_lastSmdhErr = res;
+        return false;
+    }
+    return true;
 }
 
 std::string readTitleNameFromSystem(u64 titleId) {
