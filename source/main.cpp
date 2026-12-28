@@ -154,7 +154,8 @@ std::string readSmdhTitleFromSd(u64 titleId) {
     FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
 
     Handle fh = 0;
-    Result openRes = FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePath, FS_OPEN_READ, 0);
+    // 三要素完全对齐 FBI 源码：归档 0x2345678E + 12字节 archPath + {0, 0, 2, "icon", 0} + Shell权限
+    Result openRes = FSUSER_OpenFileDirectly(&fh, (FS_ArchiveID)0x2345678E, archPath, filePath, FS_OPEN_READ, 0);
     if (R_SUCCEEDED(openRes)) {
         static u8 smdh[0x2010];
         u32 bytesRead = 0;
