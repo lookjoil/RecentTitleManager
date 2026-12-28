@@ -148,7 +148,8 @@ bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
         MEDIATYPE_SD,
         0
     };
-    u32 iconLowPath[5] = { 2, 0, 2, 0x6E6F6369, 0 };
+    // 保持 { 0, 0, 2, 0x6E6F6369, 0 }，这个路径已经 100% 正确打开了 ExeFS:/icon！
+    u32 iconLowPath[5] = { 0, 0, 2, 0x6E6F6369, 0 };
     FS_Path aPath = { PATH_BINARY, sizeof(archParams), archParams };
     FS_Path fPath = { PATH_BINARY, sizeof(iconLowPath), iconLowPath };
 
@@ -159,21 +160,19 @@ bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
         return false;
     }
 
-    char magic[4] = {0};
+    // 关键修复 (0xE0C046F9)：ExeFS 文件必须一次性完整读取整个 SMDH (0x36C0 字节)，不能分段读取！
+    static u8 smdhBuf[0x36C0];
     u32 bytesRead = 0;
-    res = FSFILE_Read(fh, &bytesRead, 0, magic, 4);
-    if (R_FAILED(res) || bytesRead != 4 || memcmp(magic, "SMDH", 4) != 0) {
-        FSFILE_Close(fh);
+    res = FSFILE_Read(fh, &bytesRead, 0, smdhBuf, 0x36C0);
+    FSFILE_Close(fh);
+
+    if (R_FAILED(res) || bytesRead != 0x36C0 || memcmp(smdhBuf, "SMDH", 4) != 0) {
         g_iconErr = R_FAILED(res) ? res : 0xDEAD0001;
         return false;
     }
 
-    res = FSFILE_Read(fh, &bytesRead, 0x2040, outIcon, 0x480);
-    FSFILE_Close(fh);
-    if (R_FAILED(res) || bytesRead != 0x480) {
-        g_iconErr = R_FAILED(res) ? res : 0xDEAD0002;
-        return false;
-    }
+    // 从完整 SMDH 缓冲区偏移 0x2040 处复制 24x24 小图标 (0x480 字节)
+    memcpy(outIcon, smdhBuf + 0x2040, 0x480);
     return true;
 }
 
