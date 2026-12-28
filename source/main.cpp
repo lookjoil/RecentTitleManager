@@ -139,23 +139,29 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
     return out.substr(s, e - s + 1);
 }
 
-// 16字节 archData + 20字节 fileData 标准组合读取已安装游戏的 SMDH 标题
+// 自动兼容 3DS 内核两种标准 SMDH 路径读取游戏标题（免 titles.txt）
 std::string readSmdhTitleFromSd(u64 titleId) {
-    // 1. ARCHIVE_SAVEDATA_AND_CONTENT 必须是 16 字节: [TitleID低32位, TitleID高32位, MediaType, 0]
-    u32 archData[4] = {
+    // ARCHIVE_SAVEDATA_AND_CONTENT 标准 12 字节二进制路径: [TitleID低32位, TitleID高32位, MediaType]
+    u32 archData[3] = {
         (u32)(titleId & 0xFFFFFFFFULL),
         (u32)((titleId >> 32) & 0xFFFFFFFFULL),
-        MEDIATYPE_SD,
-        0
+        MEDIATYPE_SD
     };
     FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
 
-    // 2. ExeFS "icon" 必须是 20 字节: [u32 type=2, u32 "icon"(0x6E6F6369), 0, 0, 0]
-    u32 fileData[5] = { 2, 0x6E6F6369, 0, 0, 0 };
-    FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
+    // 格式 A：20 字节 ExeFS 二进制路径 [u32 type=2, char name[16]="icon"]
+    u32 fileDataA[5] = { 2, 0x6E6F6369, 0, 0, 0 };
+    FS_Path filePathA = { PATH_BINARY, sizeof(fileDataA), fileDataA };
+
+    // 格式 B：标准 ASCII/CHAR 路径 "/icon"
+    FS_Path filePathB = fsMakePath(PATH_ASCII, "/icon");
 
     Handle fh = 0;
-    Result openRes = FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePath, FS_OPEN_READ, 0);
+    Result openRes = FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePathA, FS_OPEN_READ, 0);
+    if (R_FAILED(openRes)) {
+        openRes = FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePathB, FS_OPEN_READ, 0);
+    }
+
     if (R_SUCCEEDED(openRes)) {
         static u8 smdh[0x2010];
         u32 bytesRead = 0;
@@ -172,9 +178,11 @@ std::string readSmdhTitleFromSd(u64 titleId) {
                 }
             }
         }
+        // 已成功打开 SMDH，但该游戏 16 个语言区全为纯中文（无 ASCII 字符）
+        return "";
     }
 
-    // 若读取失败或纯汉字无 ASCII 标题，保留显示诊断码方便确认
+    // 若两种格式均失败，显示 8 位错误码以便确认
     char diag[48];
     snprintf(diag, sizeof(diag), "%08lX (E:%08lX)", (unsigned long)(titleId & 0xFFFFFFFFULL), openRes);
     return std::string(diag);
