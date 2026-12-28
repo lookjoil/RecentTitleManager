@@ -139,17 +139,17 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
     return out.substr(s, e - s + 1);
 }
 
-// 开启 Shell 权限后，通过标准 ARCHIVE_SAVEDATA_AND_CONTENT 直读原生 SMDH 标题
+// FBI 源码逐字原版组合：12字节 archData + 20字节 fileData + ARCHIVE_SAVEDATA_AND_CONTENT + Shell权限
 std::string readSmdhTitleFromSd(u64 titleId) {
-    u32 archData[4] = {
+    // 1. 必须是 12 字节 (3个u32): [TitleID低32位, TitleID高32位, MediaType]
+    u32 archData[3] = {
         (u32)(titleId & 0xFFFFFFFFULL),
         (u32)((titleId >> 32) & 0xFFFFFFFFULL),
-        MEDIATYPE_SD,
-        0
+        MEDIATYPE_SD
     };
     FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
 
-    // FBI 源码精确结构: [0=Content标志, 0=主程序分区Index, 2=ExeFS文件类型, 0x6E6F6369="icon", 0]
+    // 2. 必须是 20 字节 (5个u32): [0, 0, 2(ExeFS), "icon"(0x6E6F6369), 0]
     u32 fileData[5] = { 0, 0, 2, 0x6E6F6369, 0 };
     FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
 
