@@ -77,12 +77,13 @@ void drawMedText(u8* fb, int x, int y, const std::string& text, Color c) {
 }
 
 // 绘制 24x24 RGB565 Morton 瓦片图标（缩放为 14x14 适配列表行高）
+// 原生 24x24 RGB565 Morton 瓦片图标绘制（1:1 像素无损渲染）
 void drawSmallIcon(u8* fb, int dstX, int dstY, const u16* iconData, bool hasIcon) {
-    const int dstSize = 14;
+    const int iconSize = 24;
     if (!hasIcon || !iconData) {
-        // 无图标时绘制一个灰蓝色小方块占位
-        drawRect(fb, dstX, dstY, dstSize, dstSize, {55, 65, 85});
-        drawRect(fb, dstX + 2, dstY + 2, dstSize - 4, dstSize - 4, {35, 42, 56});
+        // 未读取到图标时画暗红色边框，方便与已读取的图标区分
+        drawRect(fb, dstX, dstY, iconSize, iconSize, {120, 40, 40});
+        drawRect(fb, dstX + 2, dstY + 2, iconSize - 4, iconSize - 4, {35, 25, 30});
         return;
     }
 
@@ -97,18 +98,16 @@ void drawSmallIcon(u8* fb, int dstX, int dstY, const u16* iconData, bool hasIcon
         42, 43, 46, 47, 58, 59, 62, 63
     };
 
-    // 24x24 图标由 3x3 个 8x8 瓦片组成
-    for (int dy = 0; dy < dstSize; ++dy) {
-        int py = dstY + dy;
+    // 24x24 图标由 3x3 个 8x8 瓦片组成，1:1 逐像素输出
+    for (int sy = 0; sy < iconSize; ++sy) {
+        int py = dstY + sy;
         if (py < 0 || py >= SCREEN_H) continue;
-        int sy = (dy * 24) / dstSize;
         int ty = sy / 8;
         int inY = sy % 8;
 
-        for (int dx = 0; dx < dstSize; ++dx) {
-            int px = dstX + dx;
+        for (int sx = 0; sx < iconSize; ++sx) {
+            int px = dstX + sx;
             if (px < 0 || px >= SCREEN_W) continue;
-            int sx = (dx * 24) / dstSize;
             int tx = sx / 8;
             int inX = sx % 8;
 
@@ -128,6 +127,7 @@ void drawSmallIcon(u8* fb, int dstX, int dstY, const u16* iconData, bool hasIcon
     }
 }
 
+
 struct GameEntry {
     u64 titleId;
     std::string titleIdStr;
@@ -142,42 +142,39 @@ static Result g_iconErr = 0;
 // 自动扫描 SD 卡 Nintendo 3DS 目录并从 NCCH ExeFS 读取 24x24 SMDH 小图标
 // libctru / FBI 源码中实际使用的精确结构体：
 bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
-    u32 archivePathData[4] = {
+    u32 archParams[4] = {
         (u32)(titleId & 0xFFFFFFFF),
         (u32)(titleId >> 32),
         MEDIATYPE_SD,
         0
     };
-    FS_Path archivePath = { PATH_BINARY, sizeof(archivePathData), archivePathData };
+    u32 iconLowPath[5] = { 0, 0, 2, 0x6E6F6369, 0 };
+    FS_Path aPath = { PATH_BINARY, sizeof(archParams), archParams };
+    FS_Path fPath = { PATH_BINARY, sizeof(iconLowPath), iconLowPath };
 
-    // 关键：在 libctru 中，ExeFS 低路径只有 12 字节或 20 字节，但 type=2 时文件名紧跟在 8 字节之后！
-    // 同时 3DS 固件要求文件名末尾补 0 直到 20 字节：{ 2, 0, 'icon', 0, 0 }
-    static const u32 filePathData[5] = { 0, 0, 2, 0x6E6F6369, 0 };
-    FS_Path filePath = { PATH_BINARY, sizeof(filePathData), filePathData };
-
-    Handle fileHandle = 0;
-    Result res = FSUSER_OpenFileDirectly(&fileHandle, ARCHIVE_SAVEDATA_AND_CONTENT, archivePath, filePath, FS_OPEN_READ, 0);
+    Handle fh = 0;
+    Result res = FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, aPath, fPath, FS_OPEN_READ, 0);
     if (R_FAILED(res)) {
-        // 如果第一款失败，只记录第一次非零错误，避免被最后一个自制软件覆盖
-        if (g_iconErr == 0) g_iconErr = res;
+        g_iconErr = res;
         return false;
     }
 
     char magic[4] = {0};
     u32 bytesRead = 0;
-    res = FSFILE_Read(fileHandle, &bytesRead, 0, magic, 4);
+    res = FSFILE_Read(fh, &bytesRead, 0, magic, 4);
     if (R_FAILED(res) || bytesRead != 4 || memcmp(magic, "SMDH", 4) != 0) {
-        FSFILE_Close(fileHandle);
+        FSFILE_Close(fh);
+        g_iconErr = R_FAILED(res) ? res : 0xDEAD0001;
         return false;
     }
 
-    res = FSFILE_Read(fileHandle, &bytesRead, 0x2040, outIcon, 0x480);
-    FSFILE_Close(fileHandle);
-    if (R_SUCCEEDED(res) && bytesRead == 0x480) {
-        g_iconErr = 0x11111111; // 只要有任意一款成功读取，标记为 11111111
-        return true;
+    res = FSFILE_Read(fh, &bytesRead, 0x2040, outIcon, 0x480);
+    FSFILE_Close(fh);
+    if (R_FAILED(res) || bytesRead != 0x480) {
+        g_iconErr = R_FAILED(res) ? res : 0xDEAD0002;
+        return false;
     }
-    return false;
+    return true;
 }
 
 
@@ -411,7 +408,7 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
     if (games.empty()) {
         drawMedText(fb, 20, 95, "No SD Games Found.", COL_GRAY);
     } else {
-        int maxVisible = 11;
+        int maxVisible = 6;
         int startIdx = 0;
         if (cursor >= maxVisible) startIdx = cursor - maxVisible + 1;
         int endIdx = std::min((int)games.size(), startIdx + maxVisible);
@@ -420,18 +417,21 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
         for (int i = startIdx; i < endIdx; ++i) {
             bool isSelected = (i == cursor);
             if (isSelected) {
-                drawRect(fb, 8, rowY - 1, 384, 14, confirmDelete ? COL_WARN_BG : COL_SEL_BG);
-                drawMedText(fb, 10, rowY, ">", COL_YELLOW);
+                drawRect(fb, 8, rowY - 1, 384, 26, confirmDelete ? COL_WARN_BG : COL_SEL_BG);
+                drawMedText(fb, 10, rowY + 6, ">", COL_YELLOW);
             }
 
-            drawSmallIcon(fb, 24, rowY - 1, games[i].smallIcon, games[i].hasIcon);
+            // 原生 24x24 图标 (x = 24)
+            drawSmallIcon(fb, 24, rowY, games[i].smallIcon, games[i].hasIcon);
 
+            // 游戏名称右移至 x = 54，垂直居中 (rowY + 6)
             std::string dispName = games[i].name;
-            if (dispName.size() > 29) dispName = dispName.substr(0, 29);
-            drawMedText(fb, 42, rowY, dispName, isSelected ? COL_YELLOW : COL_WHITE);
+            if (dispName.size() > 28) dispName = dispName.substr(0, 28);
+            drawMedText(fb, 54, rowY + 6, dispName, isSelected ? COL_YELLOW : COL_WHITE);
 
-            rowY += 15;
+            rowY += 27;
         }
+
     }
 
     drawRect(fb, 8, 191, 384, 1, COL_GRAY);
