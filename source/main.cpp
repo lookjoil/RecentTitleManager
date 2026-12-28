@@ -271,7 +271,7 @@ bool tryReadSMDH(u64 titleId, FS_MediaType mediaType, SMDH& outSmdh) {
     res = FSFILE_Read(fileHandle, &bytesRead, 0, &outSmdh, sizeof(SMDH));
     FSFILE_Close(fileHandle);
 
-    if (R_FAILED(res) || bytesRead != sizeof(SMDH) || memcmp(smdh.magic, "SMDH", 4) != 0) {
+    if (R_FAILED(res) || bytesRead != sizeof(SMDH) || memcmp(outSmdh.magic, "SMDH", 4) != 0) {
         g_lastSmdhErr = res;
         return false;
     }
