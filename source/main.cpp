@@ -149,7 +149,8 @@ std::string readSmdhTitleFromSd(u64 titleId) {
     };
     FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
 
-    u32 fileData[5] = { 2, 0x6E6F6369, 0, 0, 0 };
+    // FBI 源码精确结构: [0=Content标志, 0=主程序分区Index, 2=ExeFS文件类型, 0x6E6F6369="icon", 0]
+    u32 fileData[5] = { 0, 0, 2, 0x6E6F6369, 0 };
     FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
 
     Handle fh = 0;
