@@ -25,8 +25,6 @@ static const Color COL_RED     = {255,  90,  90};
 static const Color COL_SEL_BG  = { 40,  55,  80};
 static const Color COL_WARN_BG = { 90,  25,  25};
 
-static bool g_hasSysFont = false;
-
 void clearScreen(u8* fb, Color c) {
     if (!fb) return;
     for (int i = 0; i < SCREEN_W * SCREEN_H; ++i) {
@@ -52,88 +50,7 @@ void drawRect(u8* fb, int x, int y, int w, int h, Color c) {
     }
 }
 
-inline void blendPixel(u8* fb, int px, int py, Color c, u8 alpha) {
-    if (!fb || alpha == 0 || px < 0 || px >= SCREEN_W || py < 0 || py >= SCREEN_H) return;
-    int idx = (px * SCREEN_H + (SCREEN_H - 1 - py)) * 3;
-    if (alpha == 255) {
-        fb[idx + 0] = c.b;
-        fb[idx + 1] = c.g;
-        fb[idx + 2] = c.r;
-    } else {
-        u32 a = alpha;
-        u32 inv = 255 - a;
-        fb[idx + 0] = (u8)((c.b * a + fb[idx + 0] * inv) / 255);
-        fb[idx + 1] = (u8)((c.g * a + fb[idx + 1] * inv) / 255);
-        fb[idx + 2] = (u8)((c.r * a + fb[idx + 2] * inv) / 255);
-    }
-}
-
-void drawSysGlyph(u8* fb, int dstX, int dstY, const fontGlyphPos_s& gpos, Color c, float scale) {
-    const u8* sheet = (const u8*)fontGetGlyphSheetTex(NULL, gpos.sheetIndex);
-    if (!sheet) return;
-
-    TGLP_s* tglp = fontGetGlyphInfo(NULL);
-    int sheetW = tglp->sheetWidth;
-    int sheetH = tglp->sheetHeight;
-    if (sheetW <= 0 || sheetH <= 0) return;
-
-    // 3DS GPU 纹理坐标 V 轴原点在左下角（v=1 为纹理顶部），因此需要用 1.0f - v 转换为自上而下的像素行号
-    int srcX0 = (int)(gpos.texcoord.left   * sheetW + 0.5f);
-    int srcX1 = (int)(gpos.texcoord.right  * sheetW + 0.5f);
-    int srcY0 = (int)((1.0f - gpos.texcoord.top)    * sheetH + 0.5f);
-    int srcY1 = (int)((1.0f - gpos.texcoord.bottom) * sheetH + 0.5f);
-
-    if (srcX0 > srcX1) std::swap(srcX0, srcX1);
-    if (srcY0 > srcY1) std::swap(srcY0, srcY1);
-
-    int gw = srcX1 - srcX0;
-    int gh = srcY1 - srcY0;
-    if (gw <= 0 || gh <= 0) return;
-
-    int drawW = std::max(1, (int)(gw * scale + 0.5f));
-    int drawH = std::max(1, (int)(gh * scale + 0.5f));
-
-    // 标准 3DS PICA200 8x8 Morton Z-order 查找表 (x 占 bit 0,2,4；y 占 bit 1,3,5)
-    static const u8 tileOrder[64] = {
-         0,  1,  4,  5, 16, 17, 20, 21,
-         2,  3,  6,  7, 18, 19, 22, 23,
-         8,  9, 12, 13, 24, 25, 28, 29,
-        10, 11, 14, 15, 26, 27, 30, 31,
-        32, 33, 36, 37, 48, 49, 52, 53,
-        34, 35, 38, 39, 50, 51, 54, 55,
-        40, 41, 44, 45, 56, 57, 60, 61,
-        42, 43, 46, 47, 58, 59, 62, 63
-    };
-
-    int tilesPerRow = sheetW / 8;
-
-    for (int dy = 0; dy < drawH; ++dy) {
-        int sy = srcY0 + (dy * gh) / drawH;
-        if (sy < 0 || sy >= sheetH) continue;
-        int ty = sy / 8;
-        int py = sy % 8;
-
-        for (int dx = 0; dx < drawW; ++dx) {
-            int sx = srcX0 + (dx * gw) / drawW;
-            if (sx < 0 || sx >= sheetW) continue;
-            int tx = sx / 8;
-            int px = sx % 8;
-
-            int tileIdx = ty * tilesPerRow + tx;
-            int inTile = tileOrder[py * 8 + px];
-
-            // 3DS 系统共享字库固定为 GPU_A4 (每像素 4 bit，每 8x8 瓦片 32 字节)
-            u8 byteVal = sheet[tileIdx * 32 + (inTile >> 1)];
-            u8 a4 = (inTile & 1) ? (byteVal >> 4) : (byteVal & 0x0F);
-            if (a4 > 0) {
-                blendPixel(fb, dstX + dx, dstY + dy, c, a4 * 17);
-            }
-        }
-    }
-}
-
-
-void drawAsciiFallbackChar(u8* fb, int x, int y, char ch, Color c) {
+void drawMedChar(u8* fb, int x, int y, char ch, Color c) {
     const u8* glyph = default_font_bin + ((unsigned char)ch) * 8;
     for (int row = 0; row < 8; ++row) {
         u8 bits = glyph[row];
@@ -149,122 +66,14 @@ void drawAsciiFallbackChar(u8* fb, int x, int y, char ch, Color c) {
         }
     }
 }
-void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int maxX = SCREEN_W - 8) {
-    if (!g_hasSysFont) {
-        int curX = x;
-        for (char ch : text) {
-            if (curX + 12 > maxX) break;
-            drawAsciiFallbackChar(fb, curX, y, ch, c);
-            curX += 12;
-        }
-        return;
+
+void drawMedText(u8* fb, int x, int y, const std::string& text, Color c) {
+    int curX = x;
+    for (char ch : text) {
+        if (curX + 12 > SCREEN_W) break;
+        drawMedChar(fb, curX, y, ch, c);
+        curX += 12;
     }
-
-    const float scale = 0.50f;
-    TGLP_s* tglp = fontGetGlyphInfo(NULL);
-    int baselineOffset = (int)(tglp->baselinePos * scale);
-
-    const uint8_t* p = (const uint8_t*)text.c_str();
-    float curX = (float)x;
-
-    while (*p) {
-        uint32_t codepoint = 0;
-        ssize_t units = decode_utf8(&codepoint, p);
-        if (units <= 0) {
-            p++;
-            continue;
-        }
-        p += units;
-
-        if (codepoint == '\r' || codepoint == '\n') continue;
-
-        int glyphIdx = fontGlyphIndexFromCodePoint(NULL, codepoint);
-        fontGlyphPos_s gpos;
-        fontCalcGlyphPos(&gpos, NULL, glyphIdx, GLYPH_POS_CALC_VTXCOORD, scale, scale);
-
-        float adv = gpos.xAdvance;
-        if (adv <= 0.1f) adv = 12.0f * scale;
-        if (curX + adv > maxX) break;
-
-        // 3DS BCFNT 的 vtxcoord.top 是相对基线的顶部偏移（通常为负数，如 -18），直接相加即为屏幕 Y
-        int drawX = (int)(curX + gpos.vtxcoord.left + 0.5f);
-        int drawY = y + baselineOffset + (int)(gpos.vtxcoord.top + 0.5f);
-        drawSysGlyph(fb, drawX, drawY, gpos, c, scale);
-
-        curX += adv;
-    }
-}
-
-
-
-struct SMDHTitle {
-    u16 shortDescription[0x40];
-    u16 longDescription[0x80];
-    u16 publisher[0x40];
-};
-
-struct SMDH {
-    char magic[4];
-    u16 version;
-    u16 reserved1;
-    SMDHTitle titles[16];
-    u8 settings[0x30];
-    u8 reserved2[0x8];
-    u8 smallIcon[0x480];
-    u8 largeIcon[0x1200];
-};
-
-std::string utf16ToUtf8Clean(const u16* utf16, size_t maxChars) {
-    u16 temp[0x81] = {0};
-    size_t len = std::min(maxChars, (size_t)0x80);
-    memcpy(temp, utf16, len * sizeof(u16));
-    temp[len] = 0;
-
-    u8 out[512] = {0};
-    ssize_t bytes = utf16_to_utf8(out, temp, sizeof(out) - 1);
-    if (bytes <= 0) return "";
-
-    std::string res((char*)out);
-    for (char& ch : res) {
-        if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
-    }
-    size_t first = res.find_first_not_of(' ');
-    if (first == std::string::npos) return "";
-    size_t last = res.find_last_not_of(' ');
-    return res.substr(first, last - first + 1);
-}
-
-std::string readTitleNameFromSMDH(u64 titleId) {
-    u32 archivePathData[4] = {
-        MEDIATYPE_SD,
-        (u32)(titleId & 0xFFFFFFFF),
-        (u32)(titleId >> 32),
-        0
-    };
-    FS_Path archivePath = { PATH_BINARY, sizeof(archivePathData), archivePathData };
-
-    static const u32 filePathData[5] = { 2, 0, 0x00000000, 0, 0 };
-    FS_Path filePath = { PATH_BINARY, sizeof(filePathData), filePathData };
-
-    Handle fileHandle = 0;
-    Result res = FSUSER_OpenFileDirectly(&fileHandle, ARCHIVE_SAVEDATA_AND_CONTENT, archivePath, filePath, FS_OPEN_READ, 0);
-    if (R_FAILED(res)) return "";
-
-    SMDH smdh;
-    u32 bytesRead = 0;
-    res = FSFILE_Read(fileHandle, &bytesRead, 0, &smdh, sizeof(SMDH));
-    FSFILE_Close(fileHandle);
-
-    if (R_FAILED(res) || bytesRead != sizeof(SMDH) || memcmp(smdh.magic, "SMDH", 4) != 0) {
-        return "";
-    }
-
-    static const int langPriority[] = { 6, 11, 1, 0, 2, 3, 4, 5, 7, 8, 9, 10 };
-    for (int lang : langPriority) {
-        std::string name = utf16ToUtf8Clean(smdh.titles[lang].shortDescription, 0x40);
-        if (!name.empty()) return name;
-    }
-    return "";
 }
 
 struct GameEntry {
@@ -300,6 +109,8 @@ std::string formatTitleId(u64 tid) {
     return std::string(buf);
 }
 
+// 全局状态提示，方便确认 ptm:play 是否成功读取到游玩记录
+// 全局状态提示，方便确认 ptm:play 是否成功读取到游玩记录
 static std::string g_ptmStatus = "";
 
 std::vector<GameEntry> loadRecentGames() {
@@ -308,9 +119,11 @@ std::vector<GameEntry> loadRecentGames() {
     std::unordered_map<u64, GameEntry> installedMap;
     std::vector<u64> installedOrder;
 
+    // 获取当前正在运行的程序自身的 Title ID，自动将其从列表中排除（避免排在第一位或误删自身）
     u64 selfTid = 0;
     APT_GetProgramID(&selfTid);
 
+    // 1. 获取当前 SD 卡上所有已安装的普通游戏 (00040000xxxxxxxx)
     u32 count = 0;
     if (R_SUCCEEDED(AM_GetTitleCount(MEDIATYPE_SD, &count)) && count > 0) {
         std::vector<u64> tids(count);
@@ -318,22 +131,13 @@ std::vector<GameEntry> loadRecentGames() {
         if (R_SUCCEEDED(AM_GetTitleList(&readCount, MEDIATYPE_SD, count, tids.data()))) {
             for (u32 i = 0; i < readCount; ++i) {
                 u64 tid = tids[i];
+                // 跳过 RecentTitleManager 自身
                 if (tid == selfTid || tid == 0x0004000000F3DB50ULL) {
                     continue;
                 }
                 if ((tid >> 32) == 0x00040000ULL) {
                     std::string tidStr = formatTitleId(tid);
-                    std::string dispName;
-
-                    if (customNames.count(tidStr)) {
-                        dispName = customNames[tidStr];
-                    } else {
-                        dispName = readTitleNameFromSMDH(tid);
-                        if (dispName.empty()) {
-                            dispName = tidStr;
-                        }
-                    }
-
+                    std::string dispName = customNames.count(tidStr) ? customNames[tidStr] : tidStr;
                     installedMap[tid] = { tid, tidStr, dispName };
                     installedOrder.push_back(tid);
                 }
@@ -341,9 +145,12 @@ std::vector<GameEntry> loadRecentGames() {
         }
     }
 
+
+    // 记录每款游戏“最后一次游玩的时间戳” (titleId -> 最大 timestamp)
     std::unordered_map<u64, u32> lastPlayedTime;
     size_t totalScanned = 0;
 
+    // 2. 挂载官方“回忆记录册”的共享存档 (ARCHIVE_SHARED_EXTDATA = 0xF000000B)
     u32 extDataPath[3] = { MEDIATYPE_NAND, 0xF000000B, 0 };
     FS_Path archPath = { PATH_BINARY, sizeof(extDataPath), extDataPath };
 
@@ -374,22 +181,27 @@ std::vector<GameEntry> loadRecentGames() {
                             if (R_SUCCEEDED(FSFILE_Read(fileHandle, &bytesRead, 0, buf.data(), (u32)fileSize))) {
                                 totalScanned += bytesRead / 24;
 
+                                // 关键修复：以 4 字节步长免对齐扫描，彻底杜绝文件头长度差异导致的偏移错位！
+                                // 当扫到 00040000xxxxxxxx 时，向后读取关联的 32 位时间戳（取最大值作为最后游玩时间）
                                 for (size_t offset = 0; offset + 24 <= bytesRead; offset += 4) {
                                     u64 tid = 0;
                                     memcpy(&tid, buf.data() + offset, sizeof(u64));
 
                                     if ((tid >> 32) == 0x00040000ULL && installedMap.count(tid)) {
+                                        // 3DS 游玩记录中，TitleID 后的第 +8/+12/+16 字节存放游玩时长、次数和最后游玩时间戳
+                                        // 2000年后的3DS时间戳（以2000-01-01为起点的秒数）均大于 300,000,000 (约2009年之后)
                                         u32 w1 = 0, w2 = 0, w3 = 0, w4 = 0;
                                         memcpy(&w1, buf.data() + offset + 8,  sizeof(u32));
                                         memcpy(&w2, buf.data() + offset + 12, sizeof(u32));
                                         memcpy(&w3, buf.data() + offset + 16, sizeof(u32));
                                         memcpy(&w4, buf.data() + offset + 20, sizeof(u32));
 
+                                        // 获取当前 3DS 系统时钟（osGetTime 返回自 1900-01-01 起的毫秒数，减去 100年 转为 2000-01-01 起的秒数）
                                         u64 nowMs = osGetTime();
                                         u32 now3dsSec = (nowMs > 3155673600000ULL)
                                             ? (u32)((nowMs - 3155673600000ULL) / 1000ULL)
                                             : 1600000000U;
-                                        u32 maxValidTs = now3dsSec + 86400U;
+                                        u32 maxValidTs = now3dsSec + 86400U; // 允许最多 1 天时差，过滤掉历史误调未来年份产生的异常记录
 
                                         u32 bestTs = 0;
                                         u32 candidates[4] = { w1, w2, w3, w4 };
@@ -399,6 +211,8 @@ std::vector<GameEntry> loadRecentGames() {
                                             }
                                         }
 
+
+                                        // 如果未匹配到大于 315000000 的时间戳，则用文件位置序号作为保底顺序
                                         if (bestTs == 0) {
                                             bestTs = (u32)(offset / 4);
                                         }
@@ -418,6 +232,7 @@ std::vector<GameEntry> loadRecentGames() {
         }
         FSUSER_CloseArchive(extArchive);
 
+        // 将所有游玩过的已安装游戏按“最后一次游玩时间戳”从大到小（最近 -> 最久）精确排序
         std::vector<std::pair<u32, u64>> sortedPlayed;
         for (const auto& kv : lastPlayedTime) {
             sortedPlayed.push_back({ kv.second, kv.first });
@@ -435,6 +250,7 @@ std::vector<GameEntry> loadRecentGames() {
 
         g_ptmStatus = "Log:" + std::to_string(sortedPlayed.size()) + "/" + std::to_string(totalScanned);
 
+        // 3. 从未在“回忆记录册”中启动过的游戏，按安装顺序从新到旧补充在列表后半部分
         for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
             u64 tid = installedOrder[i];
             if (!addedSet.count(tid)) {
@@ -453,6 +269,9 @@ std::vector<GameEntry> loadRecentGames() {
 
     return result;
 }
+
+
+// 直接运行选中的游戏 (通过 3DS APT 应用跳转服务)
 bool launchTitle(u64 titleId, std::string& msg) {
     u8 param[0x300];
     u8 hmac[0x20];
@@ -495,8 +314,9 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
     u8* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
     clearScreen(fb, COL_BG);
 
-    char headerBuf[64];
+    char headerBuf[48];
     snprintf(headerBuf, sizeof(headerBuf), "Games (%d/%d) %s", games.empty() ? 0 : cursor + 1, (int)games.size(), g_ptmStatus.c_str());
+ 
 
     drawMedText(fb, 10, 4, headerBuf, COL_CYAN);
     drawRect(fb, 8, 19, 384, 1, COL_GRAY);
@@ -517,7 +337,9 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
                 drawMedText(fb, 10, rowY, ">", COL_YELLOW);
             }
 
-            drawMedText(fb, 26, rowY, games[i].name, isSelected ? COL_YELLOW : COL_WHITE, 388);
+            std::string dispName = games[i].name;
+            if (dispName.size() > 30) dispName = dispName.substr(0, 30);
+            drawMedText(fb, 26, rowY, dispName, isSelected ? COL_YELLOW : COL_WHITE);
 
             rowY += 15;
         }
@@ -546,8 +368,6 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
 int main(int argc, char** argv) {
     gfxInitDefault();
     gfxSetDoubleBuffering(GFX_TOP, true);
-
-        g_hasSysFont = R_SUCCEEDED(fontEnsureMapped());
 
     Result amRes = amInit();
     auto games = R_SUCCEEDED(amRes) ? loadRecentGames() : decltype(loadRecentGames())();
@@ -584,43 +404,48 @@ int main(int argc, char** argv) {
                 cursor = (cursor + 1) % (int)games.size();
                 statusMsg.clear();
                 renderUI(games, cursor, confirmDelete, statusMsg);
-            } else if ((kDown & KEY_L) && !games.empty()) {
-                cursor = std::max(0, cursor - 11);
-                statusMsg.clear();
-                renderUI(games, cursor, confirmDelete, statusMsg);
-            } else if ((kDown & KEY_R) && !games.empty()) {
-                cursor = std::min((int)games.size() - 1, cursor + 11);
-                statusMsg.clear();
-                renderUI(games, cursor, confirmDelete, statusMsg);
+} else if ((kDown & KEY_L) && !games.empty()) {
+cursor = std::max(0, cursor - 11);
+statusMsg.clear();
+renderUI(games, cursor, confirmDelete, statusMsg);
+} else if ((kDown & KEY_R) && !games.empty()) {
+cursor = std::min((int)games.size() - 1, cursor + 11);
+statusMsg.clear();
+renderUI(games, cursor, confirmDelete, statusMsg);
             } else if ((kDown & KEY_A) && !games.empty()) {
                 statusMsg = "Launching...";
                 renderUI(games, cursor, confirmDelete, statusMsg);
                 gspWaitForVBlank();
 
+                // 先释放 am 服务，防止占用句柄干扰目标游戏启动
                 if (R_SUCCEEDED(amRes)) {
                     amExit();
                     amRes = -1;
                 }
 
                 if (launchTitle(games[cursor].titleId, statusMsg)) {
+                    // 关键修复：绝对不要在这里 break！
+                    // 让程序继续空转等待 aptMainLoop() 接收到系统跳转信号后自然返回 false 退出
                     while (aptMainLoop()) {
                         gspWaitForVBlank();
                     }
                     break;
                 } else {
+                    // 若跳转失败，重新初始化 am 服务并显示错误
                     amRes = amInit();
                     renderUI(games, cursor, confirmDelete, statusMsg);
                 }
-            } else if ((kDown & KEY_X) && !games.empty()) {
-                confirmDelete = true;
-                statusMsg.clear();
-                renderUI(games, cursor, confirmDelete, statusMsg);
             }
-        }
-        gspWaitForVBlank();
-    }
-
-    if (R_SUCCEEDED(amRes)) amExit();
-    gfxExit();
-    return 0;
+ else if ((kDown & KEY_X) && !games.empty()) {
+// 按 X 键进入删除确认
+confirmDelete = true;
+statusMsg.clear();
+renderUI(games, cursor, confirmDelete, statusMsg);
+}
+}
+gspWaitForVBlank();
+}
+if (R_SUCCEEDED(amRes)) amExit();
+gfxExit();
+return 0;
 }
