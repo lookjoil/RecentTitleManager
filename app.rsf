@@ -36,7 +36,7 @@ AccessControlInfo:
   # FS:USER Archive Access Permissions
   # Uncomment as required
   FileSystemAccess:
-   #- CategorySystemApplication
+   - CategorySystemApplication
    #- CategoryHardwareCheck
    #- CategoryFileSystemTool
    #- Debug
@@ -44,7 +44,6 @@ AccessControlInfo:
    #- TwlNandData
    #- Boss
    - DirectSdmc
-   - SharedExtData
    #- Core
    #- CtrNandRo
    #- CtrNandRw
