@@ -137,8 +137,9 @@ std::vector<GameEntry> loadRecentGames() {
     }
 
     std::unordered_set<u64> addedSet;
+    int matchedPlayCount = 0;
 
-    // 2. 循环读取系统完整的 PTMPLAYS 游玩历史直至最后一条（最晚游玩）记录
+    // 2. 读取 ptm:play 游玩历史（清除 PtmPlayEvent 高位事件标记以精确匹配 Title ID）
     Result ptmRes = ptmPlaysInit();
     if (R_SUCCEEDED(ptmRes)) {
         std::vector<u64> allHistoryTids;
@@ -154,33 +155,35 @@ std::vector<GameEntry> loadRecentGames() {
             }
             s32 fetched = endIndex - startIndex;
             for (s32 i = 0; i < fetched; ++i) {
-                // PtmPlayEvent 首字段为 64 位 Title ID
-                u64 tid = *(const u64*)(&events[i]);
-                allHistoryTids.push_back(tid);
+                // 关键修复：PtmPlayEvent 高字节包含事件类型掩码，用 0x000FFFFFFFFFFFFFULL 提取纯 Title ID
+                u64 rawVal = *(const u64*)(&events[i]);
+                u64 cleanTid = rawVal & 0x000FFFFFFFFFFFFFULL;
+                allHistoryTids.push_back(cleanTid);
             }
             startIndex = endIndex;
             if (fetched < batchSize) {
-                break; // 已读到游玩日志的最末尾（最新记录）
+                break;
             }
         }
         ptmPlaysExit();
 
-        // 从日志最末尾（最新游玩）倒序遍历，将匹配到的已安装游戏排在最前面
+        // 从日志最末尾（最新一次游玩）倒序遍历，将匹配到的已安装游戏排在最前面
         for (int i = (int)allHistoryTids.size() - 1; i >= 0; --i) {
             u64 tid = allHistoryTids[i];
             if (installedMap.count(tid) && !addedSet.count(tid)) {
                 result.push_back(installedMap[tid]);
                 addedSet.insert(tid);
+                matchedPlayCount++;
             }
         }
-        g_ptmStatus = "Log:" + std::to_string(allHistoryTids.size());
+        g_ptmStatus = "Play:" + std::to_string(matchedPlayCount);
     } else {
         char buf[32];
         snprintf(buf, sizeof(buf), "NoPTM:%08lX", ptmRes);
         g_ptmStatus = std::string(buf);
     }
 
-    // 3. 从未在“回忆记录册”中启动过的游戏，按安装时间从新到旧排在后面
+    // 3. 从未在“回忆记录册”中启动过的游戏，按安装顺序从新到旧补充在列表后半部分
     for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
         u64 tid = installedOrder[i];
         if (!addedSet.count(tid)) {
@@ -189,9 +192,9 @@ std::vector<GameEntry> loadRecentGames() {
         }
     }
 
-    // 注意：此处不再调用 std::reverse，确保最近游玩的游戏始终排在第 1 位！
     return result;
 }
+
 
 
 // 直接运行选中的游戏 (通过 3DS APT 应用跳转服务)
