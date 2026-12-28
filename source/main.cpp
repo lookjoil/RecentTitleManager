@@ -139,23 +139,21 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
     return out.substr(s, e - s + 1);
 }
 
-// 使用 3DS 内容归档 (0x2345678E) + 12字节 archData + 20字节 fileData 读取原生 SMDH 标题
+// 开启 Shell 权限后，通过标准 ARCHIVE_SAVEDATA_AND_CONTENT 直读原生 SMDH 标题
 std::string readSmdhTitleFromSd(u64 titleId) {
-    // 1. 12 字节二进制路径: [TitleID低32位, TitleID高32位, MediaType]
-    u32 archData[3] = {
+    u32 archData[4] = {
         (u32)(titleId & 0xFFFFFFFFULL),
         (u32)((titleId >> 32) & 0xFFFFFFFFULL),
-        MEDIATYPE_SD
+        MEDIATYPE_SD,
+        0
     };
     FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
 
-    // 2. 20 字节 ExeFS "icon" 二进制路径: [u32 type=2, u32 "icon"(0x6E6F6369), 0, 0, 0]
     u32 fileData[5] = { 2, 0x6E6F6369, 0, 0, 0 };
     FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
 
     Handle fh = 0;
-    // 0x2345678E 为 3DS 内容分区专用归档 ID，配合 12 字节 archData 读取 ExeFS icon
-    Result openRes = FSUSER_OpenFileDirectly(&fh, (FS_ArchiveID)0x2345678E, archPath, filePath, FS_OPEN_READ, 0);
+    Result openRes = FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePath, FS_OPEN_READ, 0);
     if (R_SUCCEEDED(openRes)) {
         static u8 smdh[0x2010];
         u32 bytesRead = 0;
@@ -174,7 +172,7 @@ std::string readSmdhTitleFromSd(u64 titleId) {
         }
     }
 
-    // 兜底：若加密种子缺失或为纯中文汉化无 ASCII 标题，安全读取官方 Product Code (如 CTR-P-AREJ)
+    // 兜底：若为纯中文汉化无 ASCII 标题，继续优雅显示 [CTR-P-XXXX] 产品代号
     char prodCode[16] = {0};
     if (R_SUCCEEDED(AM_GetTitleProductCode(MEDIATYPE_SD, titleId, prodCode)) && prodCode[0] != 0) {
         char buf[32];
