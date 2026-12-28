@@ -141,12 +141,11 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
 
 // 使用 FBI 源码完全一致的参数读取已安装游戏的 SMDH 标题
 std::string readSmdhTitleFromSd(u64 titleId) {
-    // 1. ARCHIVE_SAVEDATA_AND_CONTENT 标准 16 字节二进制路径: [TitleID低32位, TitleID高32位, MediaType, 0]
-    u32 archData[4] = {
+    // 1. ARCHIVE_SAVEDATA_AND_CONTENT 标准 12 字节二进制路径: [TitleID低32位, TitleID高32位, MediaType]
+    u32 archData[3] = {
         (u32)(titleId & 0xFFFFFFFFULL),
         (u32)((titleId >> 32) & 0xFFFFFFFFULL),
-        MEDIATYPE_SD,
-        0
+        MEDIATYPE_SD
     };
     FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
 
@@ -181,12 +180,9 @@ std::string readSmdhTitleFromSd(u64 titleId) {
         }
     }
 
-    // 若未读取到 ASCII 标题（如纯汉字标题或打开失败），显示错误码与产品号方便排查
-    char diag[48];
-    snprintf(diag, sizeof(diag), "%08lX (E:%08lX)", (unsigned long)(titleId & 0xFFFFFFFFULL), openRes);
-    return std::string(diag);
+    // 若未读取到 ASCII 标题，保留显示 16 位完整 Title ID（不再显示错误码干扰界面）
+    return formatTitleId(titleId);
 }
-
 
 std::unordered_map<std::string, std::string> loadCustomNames() {
     std::unordered_map<std::string, std::string> map;
