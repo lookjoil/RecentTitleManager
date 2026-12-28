@@ -139,45 +139,53 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
     return out.substr(s, e - s + 1);
 }
 
-// 直接通过 FBI 同款归档 ID (0x2345678E) 硬件解密读取已安装游戏的 SMDH 标题
+// 使用 FBI 源码完全一致的参数读取已安装游戏的 SMDH 标题
 std::string readSmdhTitleFromSd(u64 titleId) {
+    // 1. ARCHIVE_SAVEDATA_AND_CONTENT 标准 16 字节二进制路径: [TitleID低32位, TitleID高32位, MediaType, 0]
     u32 archData[4] = {
         (u32)(titleId & 0xFFFFFFFFULL),
         (u32)((titleId >> 32) & 0xFFFFFFFFULL),
         MEDIATYPE_SD,
-        0x00000000
+        0
     };
     FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
 
-    // 2 = ExeFS 分区标志, 0x6E6F6369 = "icon"
-    u32 fileData[5] = { 0x00000002, 0x6E6F6369, 0x00000000, 0x00000000, 0x00000000 };
-    FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
+    // 2. ExeFS "icon" 标准 20 字节二进制路径: [u32 type=2, char name[16]="icon"]
+    struct {
+        u32 type;
+        char name[16];
+    } __attribute__((packed)) fileData;
+    memset(&fileData, 0, sizeof(fileData));
+    fileData.type = 2; // 2 = ExeFS 分区
+    memcpy(fileData.name, "icon", 4);
+
+    FS_Path filePath = { PATH_BINARY, sizeof(fileData), &fileData };
 
     Handle fh = 0;
-    // 关键修复：使用 3DS 专用内容归档 ID 0x2345678E（而非 0x2345678A）
-    if (R_FAILED(FSUSER_OpenFileDirectly(&fh, (FS_ArchiveID)0x2345678E, archPath, filePath, FS_OPEN_READ, 0))) {
-        return "";
-    }
+    Result openRes = FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePath, FS_OPEN_READ, 0);
+    if (R_SUCCEEDED(openRes)) {
+        static u8 smdh[0x2010];
+        u32 bytesRead = 0;
+        Result readRes = FSFILE_Read(fh, &bytesRead, 0, smdh, sizeof(smdh));
+        FSFILE_Close(fh);
 
-    static u8 smdh[0x2010];
-    u32 bytesRead = 0;
-    Result res = FSFILE_Read(fh, &bytesRead, 0, smdh, sizeof(smdh));
-    FSFILE_Close(fh);
-
-    if (R_SUCCEEDED(res) && bytesRead >= 0x2010 && memcmp(smdh, "SMDH", 4) == 0) {
-        // 优先扫描英文(1)、日文(0)、欧洲语言以及简体/繁体中文中的可显示标题
-        int langs[] = { 1, 0, 2, 3, 4, 5, 11, 6 };
-        for (int l : langs) {
-            const u16* shortTitle = (const u16*)(smdh + 0x08 + l * 0x200);
-            std::string ascii = utf16ToAscii(shortTitle, 0x40);
-            if (!ascii.empty()) {
-                return ascii;
+        if (R_SUCCEEDED(readRes) && bytesRead >= 0x2010 && memcmp(smdh, "SMDH", 4) == 0) {
+            int langs[] = { 1, 0, 2, 3, 4, 5, 11, 6 };
+            for (int l : langs) {
+                const u16* shortTitle = (const u16*)(smdh + 0x08 + l * 0x200);
+                std::string ascii = utf16ToAscii(shortTitle, 0x40);
+                if (!ascii.empty()) {
+                    return ascii;
+                }
             }
         }
     }
-    return "";
-}
 
+    // 若未读取到 ASCII 标题（如纯汉字标题或打开失败），显示错误码与产品号方便排查
+    char diag[48];
+    snprintf(diag, sizeof(diag), "%08lX (E:%08lX)", (unsigned long)(titleId & 0xFFFFFFFFULL), openRes);
+    return std::string(diag);
+}
 
 
 std::unordered_map<std::string, std::string> loadCustomNames() {
