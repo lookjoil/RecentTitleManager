@@ -139,8 +139,9 @@ struct GameEntry {
 // 从游戏 SMDH 的 0x2040 偏移处直接读取 24x24 小图标
 static Result g_iconErr = 0;
 
+static Result g_iconErr = 0;
+
 bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
-    // 正确顺序：{ lowTid, highTid, mediaType, 0 }
     u32 archivePathData[4] = {
         (u32)(titleId & 0xFFFFFFFF),
         (u32)(titleId >> 32),
@@ -149,27 +150,35 @@ bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
     };
     FS_Path archivePath = { PATH_BINARY, sizeof(archivePathData), archivePathData };
 
-    // 20 字节 ExeFS 低路径：{ 2 (ExeFS), 0, 0, "icon", 0 }
+    // 20 字节标准 ExeFS 低路径：{ 2 (ExeFS), 0, 0, "icon", 0 }
     static const u32 filePathData[5] = { 2, 0, 0, 0x6E6F6369, 0x00000000 };
     FS_Path filePath = { PATH_BINARY, sizeof(filePathData), filePathData };
 
     Handle fileHandle = 0;
     Result res = FSUSER_OpenFileDirectly(&fileHandle, ARCHIVE_SAVEDATA_AND_CONTENT, archivePath, filePath, FS_OPEN_READ, 0);
-    if (R_FAILED(res)) return false;
+    if (R_FAILED(res)) {
+        g_iconErr = res;
+        return false;
+    }
 
     char magic[4] = {0};
     u32 bytesRead = 0;
     res = FSFILE_Read(fileHandle, &bytesRead, 0, magic, 4);
     if (R_FAILED(res) || bytesRead != 4 || memcmp(magic, "SMDH", 4) != 0) {
         FSFILE_Close(fileHandle);
+        g_iconErr = R_FAILED(res) ? res : 0xDEAD0001;
         return false;
     }
 
-    // 读取 24x24 小图标 (偏移 0x2040，大小 0x480 字节)
     res = FSFILE_Read(fileHandle, &bytesRead, 0x2040, outIcon, 0x480);
     FSFILE_Close(fileHandle);
-    return R_SUCCEEDED(res) && bytesRead == 0x480;
+    if (R_FAILED(res) || bytesRead != 0x480) {
+        g_iconErr = R_FAILED(res) ? res : 0xDEAD0002;
+        return false;
+    }
+    return true;
 }
+
 
 
 
@@ -437,15 +446,12 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
         }
     }
     
-    if (!games.empty()) {
-    char idBuf[64];
-    if (g_iconErr != 0) {
-        snprintf(idBuf, sizeof(idBuf), "ID:%s I:%08lX", games[cursor].titleIdStr.c_str(), g_iconErr);
-    } else {
-        snprintf(idBuf, sizeof(idBuf), "ID:%s", games[cursor].titleIdStr.c_str());
-    }
-    drawMedText(fb, 10, 196, idBuf, COL_GRAY);
-}
+            if (!games.empty()) {
+            char idBuf[64];
+            snprintf(idBuf, sizeof(idBuf), "ID:%s E:%08lX", games[cursor].titleIdStr.c_str(), (unsigned long)g_iconErr);
+            drawMedText(fb, 10, 196, idBuf, COL_GRAY);
+        }
+
 
 
     gfxFlushBuffers();
