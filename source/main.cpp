@@ -609,16 +609,16 @@ void renderUI(std::vector<GameEntry>& games, int cursor, bool confirmDelete, con
     drawRect(fb, 8, 195, 384, 1, COL_GRAY); // 这里的 第3参数 是底部分割线的 Y 坐标（想往下移就改大，如 21）
 
     if (confirmDelete && !games.empty()) {
-        drawMedText(fb, 10, 196, "ID:" + games[cursor].titleIdStr, COL_YELLOW);
-        drawMedText(fb, 10, 219, "[X]CONFIRM DELETE   [B]Cancel", COL_RED);
+        drawMedText(fb, 10, 201, "ID:" + games[cursor].titleIdStr, COL_YELLOW);
+        drawMedText(fb, 10, 221, "[X]CONFIRM DELETE   [B]Cancel", COL_RED);
     } else {
         if (!games.empty()) {
-            drawMedText(fb, 10, 199, "ID:" + games[cursor].titleIdStr, COL_GRAY);
+            drawMedText(fb, 10, 201, "ID:" + games[cursor].titleIdStr, COL_GRAY);
         }
         if (!statusMsg.empty()) {
-            drawMedText(fb, 10, 219, statusMsg, COL_GREEN);
+            drawMedText(fb, 10, 221, statusMsg, COL_GREEN);
         } else {
-            drawMedText(fb, 10, 219, "[A]Run [X]Del [L/R]Pg [START]Exit", COL_WHITE);
+            drawMedText(fb, 10, 221, "[A]Run [X]Del [L/R]Pg [START]Exit", COL_WHITE);
         }
     }
 
