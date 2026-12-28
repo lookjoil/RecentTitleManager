@@ -148,56 +148,39 @@ bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
     };
     FS_Path archivePath = { PATH_BINARY, sizeof(archivePathData), archivePathData };
 
-    // 路径 1：3DS 标准 20 字节 ExeFS 低路径 (type=2, index=0, name="icon")
+    // 3DS 固件严格的 20 字节 ExeFS 低路径布局：
+    // [0x00] type=2 (ExeFS), [0x04] contentIndex=0, [0x08] reserved=0, [0x0C] name[8]="icon"
     struct __attribute__((packed)) ExeFsLowPath {
         u32 type;
-        u32 index;
-        char name[12];
+        u32 contentIndex;
+        u32 reserved;
+        char name[8];
     };
     ExeFsLowPath lowPathData;
     memset(&lowPathData, 0, sizeof(lowPathData));
     lowPathData.type = 2;
+    lowPathData.contentIndex = 0;
+    lowPathData.reserved = 0;
     memcpy(lowPathData.name, "icon", 4);
-    FS_Path filePath1 = { PATH_BINARY, sizeof(lowPathData), &lowPathData };
+
+    FS_Path filePath = { PATH_BINARY, sizeof(lowPathData), &lowPathData };
 
     Handle fileHandle = 0;
-    Result res = FSUSER_OpenFileDirectly(&fileHandle, ARCHIVE_SAVEDATA_AND_CONTENT, archivePath, filePath1, FS_OPEN_READ, 0);
-
-    // 路径 2：部分固件版本使用的 12 字节 ExeFS 低路径 (type=2, name="icon")
-    if (R_FAILED(res)) {
-        struct __attribute__((packed)) ExeFsLowPath12 {
-            u32 type;
-            char name[8];
-        };
-        ExeFsLowPath12 lowPath12;
-        memset(&lowPath12, 0, sizeof(lowPath12));
-        lowPath12.type = 2;
-        memcpy(lowPath12.name, "icon", 4);
-        FS_Path filePath2 = { PATH_BINARY, sizeof(lowPath12), &lowPath12 };
-        res = FSUSER_OpenFileDirectly(&fileHandle, ARCHIVE_SAVEDATA_AND_CONTENT, archivePath, filePath2, FS_OPEN_READ, 0);
-    }
-
-    if (R_FAILED(res)) {
-        g_iconErr = res;
-        return false;
-    }
+    Result res = FSUSER_OpenFileDirectly(&fileHandle, ARCHIVE_SAVEDATA_AND_CONTENT, archivePath, filePath, FS_OPEN_READ, 0);
+    if (R_FAILED(res)) return false;
 
     char magic[4] = {0};
     u32 bytesRead = 0;
     res = FSFILE_Read(fileHandle, &bytesRead, 0, magic, 4);
     if (R_FAILED(res) || bytesRead != 4 || memcmp(magic, "SMDH", 4) != 0) {
         FSFILE_Close(fileHandle);
-        g_iconErr = res;
         return false;
     }
 
+    // 读取 24x24 小图标 (位于 SMDH 偏移 0x2040 处，大小 0x480 字节)
     res = FSFILE_Read(fileHandle, &bytesRead, 0x2040, outIcon, 0x480);
     FSFILE_Close(fileHandle);
-    if (R_FAILED(res) || bytesRead != 0x480) {
-        g_iconErr = res;
-        return false;
-    }
-    return true;
+    return R_SUCCEEDED(res) && bytesRead == 0x480;
 }
 
 std::unordered_map<std::string, std::string> loadCustomNames() {
