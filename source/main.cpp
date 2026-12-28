@@ -77,18 +77,14 @@ void drawSysGlyph(u8* fb, int dstX, int dstY, const fontGlyphPos_s& gpos, Color 
     int sheetH = tglp->sheetHeight;
     if (sheetW <= 0 || sheetH <= 0) return;
 
-    // 兼容纹理 UV 方向（防止 top > bottom 导致 gh <= 0 直接返回）
-    float u0 = gpos.texcoord.left;
-    float u1 = gpos.texcoord.right;
-    float v0 = gpos.texcoord.top;
-    float v1 = gpos.texcoord.bottom;
-    if (u0 > u1) std::swap(u0, u1);
-    if (v0 > v1) std::swap(v0, v1);
+    // 3DS GPU 纹理坐标 V 轴原点在左下角（v=1 为纹理顶部），因此需要用 1.0f - v 转换为自上而下的像素行号
+    int srcX0 = (int)(gpos.texcoord.left   * sheetW + 0.5f);
+    int srcX1 = (int)(gpos.texcoord.right  * sheetW + 0.5f);
+    int srcY0 = (int)((1.0f - gpos.texcoord.top)    * sheetH + 0.5f);
+    int srcY1 = (int)((1.0f - gpos.texcoord.bottom) * sheetH + 0.5f);
 
-    int srcX0 = (int)(u0 * sheetW + 0.5f);
-    int srcY0 = (int)(v0 * sheetH + 0.5f);
-    int srcX1 = (int)(u1 * sheetW + 0.5f);
-    int srcY1 = (int)(v1 * sheetH + 0.5f);
+    if (srcX0 > srcX1) std::swap(srcX0, srcX1);
+    if (srcY0 > srcY1) std::swap(srcY0, srcY1);
 
     int gw = srcX1 - srcX0;
     int gh = srcY1 - srcY0;
@@ -97,20 +93,19 @@ void drawSysGlyph(u8* fb, int dstX, int dstY, const fontGlyphPos_s& gpos, Color 
     int drawW = std::max(1, (int)(gw * scale + 0.5f));
     int drawH = std::max(1, (int)(gh * scale + 0.5f));
 
+    // 标准 3DS PICA200 8x8 Morton Z-order 查找表 (x 占 bit 0,2,4；y 占 bit 1,3,5)
     static const u8 tileOrder[64] = {
-         0,  1,  8,  9,  2,  3, 10, 11,
-        16, 17, 24, 25, 18, 19, 26, 27,
-         4,  5, 12, 13,  6,  7, 14, 15,
-        20, 21, 28, 29, 22, 23, 30, 31,
-        32, 33, 40, 41, 34, 35, 42, 43,
-        48, 49, 56, 57, 50, 51, 58, 59,
-        36, 37, 44, 45, 38, 39, 46, 47,
-        52, 53, 60, 61, 54, 55, 62, 63
+         0,  1,  4,  5, 16, 17, 20, 21,
+         2,  3,  6,  7, 18, 19, 22, 23,
+         8,  9, 12, 13, 24, 25, 28, 29,
+        10, 11, 14, 15, 26, 27, 30, 31,
+        32, 33, 36, 37, 48, 49, 52, 53,
+        34, 35, 38, 39, 50, 51, 54, 55,
+        40, 41, 44, 45, 56, 57, 60, 61,
+        42, 43, 46, 47, 58, 59, 62, 63
     };
 
     int tilesPerRow = sheetW / 8;
-    // sheetFmt: 11 (0xB) = GPU_A4 (每瓦片 32 字节), 8 (0x8) = GPU_A8 (每瓦片 64 字节)
-    bool isA8 = (tglp->sheetFmt == GPU_A8);
 
     for (int dy = 0; dy < drawH; ++dy) {
         int sy = srcY0 + (dy * gh) / drawH;
@@ -126,20 +121,17 @@ void drawSysGlyph(u8* fb, int dstX, int dstY, const fontGlyphPos_s& gpos, Color 
 
             int tileIdx = ty * tilesPerRow + tx;
             int inTile = tileOrder[py * 8 + px];
-            u8 alpha = 0;
-            if (isA8) {
-                alpha = sheet[tileIdx * 64 + inTile];
-            } else {
-                u8 byteVal = sheet[tileIdx * 32 + (inTile >> 1)];
-                u8 a4 = (inTile & 1) ? (byteVal >> 4) : (byteVal & 0x0F);
-                alpha = a4 * 17;
-            }
-            if (alpha > 0) {
-                blendPixel(fb, dstX + dx, dstY + dy, c, alpha);
+
+            // 3DS 系统共享字库固定为 GPU_A4 (每像素 4 bit，每 8x8 瓦片 32 字节)
+            u8 byteVal = sheet[tileIdx * 32 + (inTile >> 1)];
+            u8 a4 = (inTile & 1) ? (byteVal >> 4) : (byteVal & 0x0F);
+            if (a4 > 0) {
+                blendPixel(fb, dstX + dx, dstY + dy, c, a4 * 17);
             }
         }
     }
 }
+
 
 void drawAsciiFallbackChar(u8* fb, int x, int y, char ch, Color c) {
     const u8* glyph = default_font_bin + ((unsigned char)ch) * 8;
