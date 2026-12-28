@@ -140,30 +140,18 @@ struct GameEntry {
 static Result g_iconErr = 0;
 
 bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
+    // 正确顺序：{ lowTid, highTid, mediaType, 0 }
     u32 archivePathData[4] = {
-        MEDIATYPE_SD,
         (u32)(titleId & 0xFFFFFFFF),
         (u32)(titleId >> 32),
+        MEDIATYPE_SD,
         0
     };
     FS_Path archivePath = { PATH_BINARY, sizeof(archivePathData), archivePathData };
 
-    // 3DS 固件严格的 20 字节 ExeFS 低路径布局：
-    // [0x00] type=2 (ExeFS), [0x04] contentIndex=0, [0x08] reserved=0, [0x0C] name[8]="icon"
-    struct __attribute__((packed)) ExeFsLowPath {
-        u32 type;
-        u32 contentIndex;
-        u32 reserved;
-        char name[8];
-    };
-    ExeFsLowPath lowPathData;
-    memset(&lowPathData, 0, sizeof(lowPathData));
-    lowPathData.type = 2;
-    lowPathData.contentIndex = 0;
-    lowPathData.reserved = 0;
-    memcpy(lowPathData.name, "icon", 4);
-
-    FS_Path filePath = { PATH_BINARY, sizeof(lowPathData), &lowPathData };
+    // 20 字节 ExeFS 低路径：{ 2 (ExeFS), 0, 0, "icon", 0 }
+    static const u32 filePathData[5] = { 2, 0, 0, 0x6E6F6369, 0x00000000 };
+    FS_Path filePath = { PATH_BINARY, sizeof(filePathData), filePathData };
 
     Handle fileHandle = 0;
     Result res = FSUSER_OpenFileDirectly(&fileHandle, ARCHIVE_SAVEDATA_AND_CONTENT, archivePath, filePath, FS_OPEN_READ, 0);
@@ -177,11 +165,13 @@ bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
         return false;
     }
 
-    // 读取 24x24 小图标 (位于 SMDH 偏移 0x2040 处，大小 0x480 字节)
+    // 读取 24x24 小图标 (偏移 0x2040，大小 0x480 字节)
     res = FSFILE_Read(fileHandle, &bytesRead, 0x2040, outIcon, 0x480);
     FSFILE_Close(fileHandle);
     return R_SUCCEEDED(res) && bytesRead == 0x480;
 }
+
+
 
 std::unordered_map<std::string, std::string> loadCustomNames() {
     std::unordered_map<std::string, std::string> map;
