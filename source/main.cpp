@@ -137,8 +137,8 @@ std::vector<GameEntry> loadRecentGames() {
         }
     }
 
-    std::unordered_set<u64> addedSet;
-    int matchedPlayCount = 0;
+    // 记录每款游戏“最后一次游玩的时间戳” (titleId -> 最大 timestamp)
+    std::unordered_map<u64, u32> lastPlayedTime;
     size_t totalRecords = 0;
 
     // 2. 挂载官方“回忆记录册”的共享存档 (ARCHIVE_SHARED_EXTDATA = 0xF000000B)
@@ -148,14 +148,12 @@ std::vector<GameEntry> loadRecentGames() {
     FS_Archive extArchive = 0;
     Result archRes = FSUSER_OpenArchive(&extArchive, ARCHIVE_SHARED_EXTDATA, archPath);
     if (R_SUCCEEDED(archRes)) {
-        // 自动枚举 0xF000000B 根目录下的真实文件名（如 /pld.dat, /psd.dat 等）
         Handle dirHandle = 0;
         if (R_SUCCEEDED(FSUSER_OpenDirectory(&dirHandle, extArchive, fsMakePath(PATH_ASCII, "/")))) {
             FS_DirectoryEntry entries[16];
             u32 entriesRead = 0;
             while (R_SUCCEEDED(FSDIR_Read(dirHandle, &entriesRead, 16, entries)) && entriesRead > 0) {
                 for (u32 d = 0; d < entriesRead; ++d) {
-                    // 将 UTF-16 文件名转为 ASCII 路径 "/filename"
                     char fname[64] = "/";
                     int pos = 1;
                     for (int k = 0; k < 60 && entries[d].name[k] != 0; ++k) {
@@ -168,33 +166,23 @@ std::vector<GameEntry> loadRecentGames() {
                         u64 fileSize = 0;
                         FSFILE_GetSize(fileHandle, &fileSize);
 
-                        // 回忆记录册主日志文件通常较大且按 24 字节或 16 字节对齐
-                        if (fileSize >= 24 && fileSize <= 2 * 1024 * 1024) {
+                        // 仅解析按 24 字节对齐的官方详细游玩时间日志 (pld.dat)
+                        if (fileSize >= 24 && (fileSize % 24 == 0) && fileSize <= 2 * 1024 * 1024) {
                             std::vector<u8> buf((size_t)fileSize);
                             u32 bytesRead = 0;
                             if (R_SUCCEEDED(FSFILE_Read(fileHandle, &bytesRead, 0, buf.data(), (u32)fileSize))) {
-                                // 优先尝试 24 字节步长（官方 pld.dat 标准记录长度）
-                                if (bytesRead % 24 == 0) {
-                                    size_t recCount = bytesRead / 24;
-                                    totalRecords += recCount;
-                                    for (int i = (int)recCount - 1; i >= 0; --i) {
-                                        u64 tid = 0;
-                                        memcpy(&tid, buf.data() + i * 24, sizeof(u64));
-                                        if (installedMap.count(tid) && !addedSet.count(tid)) {
-                                            result.push_back(installedMap[tid]);
-                                            addedSet.insert(tid);
-                                            matchedPlayCount++;
-                                        }
-                                    }
-                                } else {
-                                    // 兜底按 4 字节步长扫描文件末尾到开头的全部 00040000xxxxxxxx 记录
-                                    for (int offset = (int)bytesRead - 8; offset >= 0; offset -= 4) {
-                                        u64 tid = 0;
-                                        memcpy(&tid, buf.data() + offset, sizeof(u64));
-                                        if ((tid >> 32) == 0x00040000ULL && installedMap.count(tid) && !addedSet.count(tid)) {
-                                            result.push_back(installedMap[tid]);
-                                            addedSet.insert(tid);
-                                            matchedPlayCount++;
+                                size_t recCount = bytesRead / 24;
+                                totalRecords += recCount;
+                                for (size_t i = 0; i < recCount; ++i) {
+                                    u64 tid = 0;
+                                    u32 ts = 0;
+                                    // 官方 pld.dat 每条 24 字节: [0..7]=TitleID, [8..11]=游玩秒数, [12..15]=时间戳
+                                    memcpy(&tid, buf.data() + i * 24 + 0, sizeof(u64));
+                                    memcpy(&ts,  buf.data() + i * 24 + 12, sizeof(u32));
+
+                                    if (installedMap.count(tid)) {
+                                        if (!lastPlayedTime.count(tid) || ts > lastPlayedTime[tid]) {
+                                            lastPlayedTime[tid] = ts;
                                         }
                                     }
                                 }
@@ -207,24 +195,45 @@ std::vector<GameEntry> loadRecentGames() {
             FSDIR_Close(dirHandle);
         }
         FSUSER_CloseArchive(extArchive);
-        g_ptmStatus = "Log:" + std::to_string(matchedPlayCount) + "/" + std::to_string(totalRecords);
+
+        // 将所有游玩过的已安装游戏按“最后一次游玩时间戳”从大到小（最近 -> 最久）排序
+        std::vector<std::pair<u32, u64>> sortedPlayed;
+        for (const auto& kv : lastPlayedTime) {
+            sortedPlayed.push_back({ kv.second, kv.first });
+        }
+        std::sort(sortedPlayed.begin(), sortedPlayed.end(),
+            [](const std::pair<u32, u64>& a, const std::pair<u32, u64>& b) {
+                return a.first > b.first;
+            });
+
+        std::unordered_set<u64> addedSet;
+        for (const auto& item : sortedPlayed) {
+            result.push_back(installedMap[item.second]);
+            addedSet.insert(item.second);
+        }
+
+        g_ptmStatus = "Log:" + std::to_string(sortedPlayed.size()) + "/" + std::to_string(totalRecords);
+
+        // 3. 从未在“回忆记录册”中启动过的游戏，按安装顺序从新到旧补充在列表后半部分
+        for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
+            u64 tid = installedOrder[i];
+            if (!addedSet.count(tid)) {
+                result.push_back(installedMap[tid]);
+                addedSet.insert(tid);
+            }
+        }
     } else {
         char buf[32];
         snprintf(buf, sizeof(buf), "NoExt:%08lX", archRes);
         g_ptmStatus = std::string(buf);
-    }
-
-    // 3. 从未在“回忆记录册”中启动过的游戏，按安装顺序从新到旧补充在列表后半部分
-    for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
-        u64 tid = installedOrder[i];
-        if (!addedSet.count(tid)) {
-            result.push_back(installedMap[tid]);
-            addedSet.insert(tid);
+        for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
+            result.push_back(installedMap[installedOrder[i]]);
         }
     }
 
     return result;
 }
+
 
 
 // 直接运行选中的游戏 (通过 3DS APT 应用跳转服务)
