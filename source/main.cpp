@@ -197,42 +197,74 @@ void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int max
 
 
 
-struct SMDHTitle {
-    u16 shortDescription[0x40];
-    u16 longDescription[0x80];
-    u16 publisher[0x40];
+struct __attribute__((packed)) SMDHTitle {
+    u16 shortDescription[0x40]; // 0x80 bytes
+    u16 longDescription[0x80];  // 0x100 bytes
+    u16 publisher[0x40];        // 0x80 bytes
+}; // 总计 0x200 bytes
+
+struct __attribute__((packed)) SMDH {
+    char magic[4];              // 0x00: "SMDH"
+    u16 version;                // 0x04
+    u16 reserved1;              // 0x06
+    SMDHTitle titles[16];       // 0x08 ~ 0x2008 (16 * 0x200 = 0x2000 bytes)
+    u8 settings[0x30];          // 0x2008
+    u8 reserved2[0x8];          // 0x2038
+    u8 smallIcon[0x480];        // 0x2040
+    u8 largeIcon[0x1200];       // 0x24C0 ~ 0x36C0
 };
 
-struct SMDH {
-    char magic[4];
-    u16 version;
-    u16 reserved1;
-    SMDHTitle titles[16];
-    u8 settings[0x30];
-    u8 reserved2[0x8];
-    u8 smallIcon[0x480];
-    u8 largeIcon[0x1200];
-};
-
+// 高容错 UTF-16LE 转 UTF-8（遇到非法字符自动跳过而非整体失败）
 std::string utf16ToUtf8Clean(const u16* utf16, size_t maxChars) {
-    u16 temp[0x81] = {0};
-    size_t len = std::min(maxChars, (size_t)0x80);
-    memcpy(temp, utf16, len * sizeof(u16));
-    temp[len] = 0;
+    std::string out;
+    out.reserve(maxChars * 3);
 
-    u8 out[512] = {0};
-    ssize_t bytes = utf16_to_utf8(out, temp, sizeof(out) - 1);
-    if (bytes <= 0) return "";
+    for (size_t i = 0; i < maxChars; ++i) {
+        u16 ch = utf16[i];
+        if (ch == 0x0000) break;
 
-    std::string res((char*)out);
-    for (char& ch : res) {
-        if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+        if (ch == '\n' || ch == '\r' || ch == '\t') {
+            out.push_back(' ');
+            continue;
+        }
+
+        u32 cp = ch;
+        // 处理 UTF-16 代理对 (Emoji / 扩展汉字)
+        if (ch >= 0xD800 && ch <= 0xDBFF && (i + 1) < maxChars) {
+            u16 low = utf16[i + 1];
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                cp = 0x10000 + (((u32)(ch - 0xD800) << 10) | (u32)(low - 0xDC00));
+                i++;
+            } else {
+                continue; // 跳过孤立高代理项
+            }
+        } else if (ch >= 0xDC00 && ch <= 0xDFFF) {
+            continue; // 跳过孤立低代理项
+        }
+
+        if (cp < 0x80) {
+            out.push_back((char)cp);
+        } else if (cp < 0x800) {
+            out.push_back((char)(0xC0 | (cp >> 6)));
+            out.push_back((char)(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            out.push_back((char)(0xE0 | (cp >> 12)));
+            out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back((char)(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back((char)(0xF0 | (cp >> 18)));
+            out.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back((char)(0x80 | (cp & 0x3F)));
+        }
     }
-    size_t first = res.find_first_not_of(' ');
+
+    size_t first = out.find_first_not_of(' ');
     if (first == std::string::npos) return "";
-    size_t last = res.find_last_not_of(' ');
-    return res.substr(first, last - first + 1);
+    size_t last = out.find_last_not_of(' ');
+    return out.substr(first, last - first + 1);
 }
+
 
 // 尝试从指定介质 (MEDIATYPE_SD / MEDIATYPE_NAND) 读取 SMDH
 static Result g_lastSmdhErr = 0;
