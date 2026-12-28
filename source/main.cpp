@@ -110,6 +110,7 @@ std::string formatTitleId(u64 tid) {
 }
 
 // 全局状态提示，方便确认 ptm:play 是否成功读取到游玩记录
+// 全局状态提示，方便确认 ptm:play 是否成功读取到游玩记录
 static std::string g_ptmStatus = "";
 
 std::vector<GameEntry> loadRecentGames() {
@@ -138,48 +139,75 @@ std::vector<GameEntry> loadRecentGames() {
 
     std::unordered_set<u64> addedSet;
     int matchedPlayCount = 0;
+    size_t totalRecords = 0;
 
-    // 2. 直接挂载官方“回忆记录册”的共享存档 (ARCHIVE_SHARED_EXTDATA = 0xF000000B)
+    // 2. 挂载官方“回忆记录册”的共享存档 (ARCHIVE_SHARED_EXTDATA = 0xF000000B)
     u32 extDataPath[3] = { MEDIATYPE_NAND, 0xF000000B, 0 };
     FS_Path archPath = { PATH_BINARY, sizeof(extDataPath), extDataPath };
 
     FS_Archive extArchive = 0;
     Result archRes = FSUSER_OpenArchive(&extArchive, ARCHIVE_SHARED_EXTDATA, archPath);
     if (R_SUCCEEDED(archRes)) {
-        Handle fileHandle = 0;
-        // 官方回忆记录册将最近游玩记录保存在 /play_history.dat（每条 24 字节，前 8 字节为 Title ID）
-        Result fileRes = FSUSER_OpenFile(&fileHandle, extArchive, fsMakePath(PATH_ASCII, "/play_history.dat"), FS_OPEN_READ, 0);
-        if (R_SUCCEEDED(fileRes)) {
-            u64 fileSize = 0;
-            FSFILE_GetSize(fileHandle, &fileSize);
-
-            if (fileSize >= 24) {
-                std::vector<u8> buf((size_t)fileSize);
-                u32 bytesRead = 0;
-                if (R_SUCCEEDED(FSFILE_Read(fileHandle, &bytesRead, 0, buf.data(), (u32)fileSize))) {
-                    size_t entryCount = bytesRead / 24;
-                    // 从文件最末尾（最后一次游玩）倒序遍历，将匹配到的已安装游戏排在最前面
-                    for (int i = (int)entryCount - 1; i >= 0; --i) {
-                        u64 tid = 0;
-                        memcpy(&tid, buf.data() + i * 24, sizeof(u64));
-                        if (installedMap.count(tid) && !addedSet.count(tid)) {
-                            result.push_back(installedMap[tid]);
-                            addedSet.insert(tid);
-                            matchedPlayCount++;
-                        }
+        // 自动枚举 0xF000000B 根目录下的真实文件名（如 /pld.dat, /psd.dat 等）
+        Handle dirHandle = 0;
+        if (R_SUCCEEDED(FSUSER_OpenDirectory(&dirHandle, extArchive, fsMakePath(PATH_ASCII, "/")))) {
+            FS_DirectoryEntry entries[16];
+            u32 entriesRead = 0;
+            while (R_SUCCEEDED(FSDIR_Read(dirHandle, &entriesRead, 16, entries)) && entriesRead > 0) {
+                for (u32 d = 0; d < entriesRead; ++d) {
+                    // 将 UTF-16 文件名转为 ASCII 路径 "/filename"
+                    char fname[64] = "/";
+                    int pos = 1;
+                    for (int k = 0; k < 60 && entries[d].name[k] != 0; ++k) {
+                        fname[pos++] = (char)(entries[d].name[k] & 0x7F);
                     }
-                    g_ptmStatus = "Log:" + std::to_string(matchedPlayCount) + "/" + std::to_string(entryCount);
+                    fname[pos] = '\0';
+
+                    Handle fileHandle = 0;
+                    if (R_SUCCEEDED(FSUSER_OpenFile(&fileHandle, extArchive, fsMakePath(PATH_ASCII, fname), FS_OPEN_READ, 0))) {
+                        u64 fileSize = 0;
+                        FSFILE_GetSize(fileHandle, &fileSize);
+
+                        // 回忆记录册主日志文件通常较大且按 24 字节或 16 字节对齐
+                        if (fileSize >= 24 && fileSize <= 2 * 1024 * 1024) {
+                            std::vector<u8> buf((size_t)fileSize);
+                            u32 bytesRead = 0;
+                            if (R_SUCCEEDED(FSFILE_Read(fileHandle, &bytesRead, 0, buf.data(), (u32)fileSize))) {
+                                // 优先尝试 24 字节步长（官方 pld.dat 标准记录长度）
+                                if (bytesRead % 24 == 0) {
+                                    size_t recCount = bytesRead / 24;
+                                    totalRecords += recCount;
+                                    for (int i = (int)recCount - 1; i >= 0; --i) {
+                                        u64 tid = 0;
+                                        memcpy(&tid, buf.data() + i * 24, sizeof(u64));
+                                        if (installedMap.count(tid) && !addedSet.count(tid)) {
+                                            result.push_back(installedMap[tid]);
+                                            addedSet.insert(tid);
+                                            matchedPlayCount++;
+                                        }
+                                    }
+                                } else {
+                                    // 兜底按 4 字节步长扫描文件末尾到开头的全部 00040000xxxxxxxx 记录
+                                    for (int offset = (int)bytesRead - 8; offset >= 0; offset -= 4) {
+                                        u64 tid = 0;
+                                        memcpy(&tid, buf.data() + offset, sizeof(u64));
+                                        if ((tid >> 32) == 0x00040000ULL && installedMap.count(tid) && !addedSet.count(tid)) {
+                                            result.push_back(installedMap[tid]);
+                                            addedSet.insert(tid);
+                                            matchedPlayCount++;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        FSFILE_Close(fileHandle);
+                    }
                 }
-            } else {
-                g_ptmStatus = "Log:Empty";
             }
-            FSFILE_Close(fileHandle);
-        } else {
-            char buf[32];
-            snprintf(buf, sizeof(buf), "NoFile:%08lX", fileRes);
-            g_ptmStatus = std::string(buf);
+            FSDIR_Close(dirHandle);
         }
         FSUSER_CloseArchive(extArchive);
+        g_ptmStatus = "Log:" + std::to_string(matchedPlayCount) + "/" + std::to_string(totalRecords);
     } else {
         char buf[32];
         snprintf(buf, sizeof(buf), "NoExt:%08lX", archRes);
@@ -197,6 +225,7 @@ std::vector<GameEntry> loadRecentGames() {
 
     return result;
 }
+
 
 // 直接运行选中的游戏 (通过 3DS APT 应用跳转服务)
 bool launchTitle(u64 titleId, std::string& msg) {
