@@ -141,9 +141,9 @@ std::string utf16ToAscii(const u16* src, size_t maxLen) {
 
 static Result g_lastSmdhErr = 0;
 
-// 正确组合：archData = {MEDIATYPE_SD, lowTid, highTid, 0} + fileData = {2 (ExeFS), "icon", 0, 0, 0}
+// 在正确 archData 顺序 ({MEDIATYPE_SD, lowTid, highTid, 0}) 下调用 0x2345678E 内容归档读取 SMDH
 std::string readSmdhTitleFromSd(u64 titleId) {
-    // 1. 16 字节归档路径: [MediaType, TitleID低32位, TitleID高32位, 0]
+    // 1. 已验证 100% 正确的 16 字节归档路径: [MediaType(第一位), TitleID低32位, TitleID高32位, 0]
     u32 archData[4] = {
         (u32)MEDIATYPE_SD,
         (u32)(titleId & 0xFFFFFFFFULL),
@@ -152,12 +152,19 @@ std::string readSmdhTitleFromSd(u64 titleId) {
     };
     FS_Path archPath = { PATH_BINARY, sizeof(archData), archData };
 
-    // 2. 20 字节低位路径: [2 (ExeFS类型), "icon" (0x6E6F6369), 0, 0, 0]
-    u32 fileData[5] = { 2, 0x6E6F6369, 0, 0, 0 };
-    FS_Path filePath = { PATH_BINARY, sizeof(fileData), fileData };
+    // 2. 两种标准 ExeFS "icon" 20 字节低位路径
+    u32 fileData1[5] = { 0, 0, 2, 0x6E6F6369, 0 }; // FBI 源码标准布局: [0, 0, 2(ExeFS), "icon", 0]
+    u32 fileData2[5] = { 2, 0x6E6F6369, 0, 0, 0 }; // 备用布局: [2(ExeFS), "icon", 0, 0, 0]
+    FS_Path filePath1 = { PATH_BINARY, sizeof(fileData1), fileData1 };
+    FS_Path filePath2 = { PATH_BINARY, sizeof(fileData2), fileData2 };
 
     Handle fh = 0;
-    Result openRes = FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archPath, filePath, FS_OPEN_READ, 0);
+    // 关键：在正确 archData 顺序下使用 0x2345678E (Title Content 归档)
+    Result openRes = FSUSER_OpenFileDirectly(&fh, (FS_ArchiveID)0x2345678E, archPath, filePath1, FS_OPEN_READ, 0);
+    if (R_FAILED(openRes)) {
+        openRes = FSUSER_OpenFileDirectly(&fh, (FS_ArchiveID)0x2345678E, archPath, filePath2, FS_OPEN_READ, 0);
+    }
+
     if (R_SUCCEEDED(openRes)) {
         static u8 smdh[0x2010];
         u32 bytesRead = 0;
@@ -174,7 +181,6 @@ std::string readSmdhTitleFromSd(u64 titleId) {
                     return ascii;
                 }
             }
-            // 已成功读取 SMDH，但 16 个语言区全为纯汉字（无 ASCII 字符），走下方 ProductCode 兜底
             g_lastSmdhErr = 0;
         } else {
             g_lastSmdhErr = readRes;
