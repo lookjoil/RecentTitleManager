@@ -148,7 +148,7 @@ bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
         MEDIATYPE_SD,
         0
     };
-    u32 iconLowPath[5] = { 0, 0, 2, 0x6E6F6369, 0 };
+    u32 iconLowPath[5] = { 2, 0, 2, 0x6E6F6369, 0 };
     FS_Path aPath = { PATH_BINARY, sizeof(archParams), archParams };
     FS_Path fPath = { PATH_BINARY, sizeof(iconLowPath), iconLowPath };
 
