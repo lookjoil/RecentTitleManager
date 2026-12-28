@@ -109,12 +109,16 @@ std::string formatTitleId(u64 tid) {
     return std::string(buf);
 }
 
+// 全局状态提示，方便确认 ptm:play 是否成功读取到游玩记录
+static std::string g_ptmStatus = "";
+
 std::vector<GameEntry> loadRecentGames() {
     std::vector<GameEntry> result;
     auto customNames = loadCustomNames();
     std::unordered_map<u64, GameEntry> installedMap;
     std::vector<u64> installedOrder;
 
+    // 1. 获取当前 SD 卡上所有已安装的普通游戏 (00040000xxxxxxxx)
     u32 count = 0;
     if (R_SUCCEEDED(AM_GetTitleCount(MEDIATYPE_SD, &count)) && count > 0) {
         std::vector<u64> tids(count);
@@ -133,23 +137,50 @@ std::vector<GameEntry> loadRecentGames() {
     }
 
     std::unordered_set<u64> addedSet;
-    if (R_SUCCEEDED(ptmPlaysInit())) {
-        const s32 maxEvents = 1000;
-        std::vector<PtmPlayEvent> events(maxEvents);
-        s32 outEndIndex = 0;
-        if (R_SUCCEEDED(PTMPLAYS_GetPlayHistory(&outEndIndex, events.data(), 0, maxEvents)) && outEndIndex > 0) {
-            s32 validCount = std::min(outEndIndex, maxEvents);
-            for (s32 i = validCount - 1; i >= 0; --i) {
+
+    // 2. 循环读取系统完整的 PTMPLAYS 游玩历史直至最后一条（最晚游玩）记录
+    Result ptmRes = ptmPlaysInit();
+    if (R_SUCCEEDED(ptmRes)) {
+        std::vector<u64> allHistoryTids;
+        const s32 batchSize = 512;
+        std::vector<PtmPlayEvent> events(batchSize);
+        s32 startIndex = 0;
+
+        while (true) {
+            s32 endIndex = 0;
+            Result r = PTMPLAYS_GetPlayHistory(&endIndex, events.data(), startIndex, batchSize);
+            if (R_FAILED(r) || endIndex <= startIndex) {
+                break;
+            }
+            s32 fetched = endIndex - startIndex;
+            for (s32 i = 0; i < fetched; ++i) {
+                // PtmPlayEvent 首字段为 64 位 Title ID
                 u64 tid = *(const u64*)(&events[i]);
-                if (installedMap.count(tid) && !addedSet.count(tid)) {
-                    result.push_back(installedMap[tid]);
-                    addedSet.insert(tid);
-                }
+                allHistoryTids.push_back(tid);
+            }
+            startIndex = endIndex;
+            if (fetched < batchSize) {
+                break; // 已读到游玩日志的最末尾（最新记录）
             }
         }
         ptmPlaysExit();
+
+        // 从日志最末尾（最新游玩）倒序遍历，将匹配到的已安装游戏排在最前面
+        for (int i = (int)allHistoryTids.size() - 1; i >= 0; --i) {
+            u64 tid = allHistoryTids[i];
+            if (installedMap.count(tid) && !addedSet.count(tid)) {
+                result.push_back(installedMap[tid]);
+                addedSet.insert(tid);
+            }
+        }
+        g_ptmStatus = "Log:" + std::to_string(allHistoryTids.size());
+    } else {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "NoPTM:%08lX", ptmRes);
+        g_ptmStatus = std::string(buf);
     }
 
+    // 3. 从未在“回忆记录册”中启动过的游戏，按安装时间从新到旧排在后面
     for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
         u64 tid = installedOrder[i];
         if (!addedSet.count(tid)) {
@@ -158,10 +189,10 @@ std::vector<GameEntry> loadRecentGames() {
         }
     }
 
-    // 按要求将列表整体倒序显示
-    std::reverse(result.begin(), result.end());
+    // 注意：此处不再调用 std::reverse，确保最近游玩的游戏始终排在第 1 位！
     return result;
 }
+
 
 // 直接运行选中的游戏 (通过 3DS APT 应用跳转服务)
 bool launchTitle(u64 titleId, std::string& msg) {
@@ -207,7 +238,8 @@ void renderUI(const std::vector<GameEntry>& games, int cursor, bool confirmDelet
     clearScreen(fb, COL_BG);
 
     char headerBuf[40];
-    snprintf(headerBuf, sizeof(headerBuf), "Games (%d/%d)", games.empty() ? 0 : cursor + 1, (int)games.size());
+    snprintf(headerBuf, sizeof(headerBuf), "Games (%d/%d) %s", games.empty() ? 0 : cursor + 1, (int)games.size(), g_ptmStatus.c_str());
+
     drawMedText(fb, 10, 4, headerBuf, COL_CYAN);
     drawRect(fb, 8, 19, 384, 1, COL_GRAY);
 
