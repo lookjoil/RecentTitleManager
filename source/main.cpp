@@ -139,68 +139,54 @@ std::vector<GameEntry> loadRecentGames() {
     std::unordered_set<u64> addedSet;
     int matchedPlayCount = 0;
 
-    // 2. 先获取环形游玩日志的真实起点 startIndex，再循环读取到最新一条记录
-    Result ptmRes = ptmPlaysInit();
-    if (R_SUCCEEDED(ptmRes)) {
-        std::vector<u64> allHistoryTids;
-        s32 startIndex = 0;
-        Result startRes = PTMPLAYS_GetPlayHistoryStart(&startIndex);
+    // 2. 直接挂载官方“回忆记录册”的共享存档 (ARCHIVE_SHARED_EXTDATA = 0xF000000B)
+    u32 extDataPath[3] = { MEDIATYPE_NAND, 0xF000000B, 0 };
+    FS_Path archPath = { PATH_BINARY, sizeof(extDataPath), extDataPath };
 
-        if (R_SUCCEEDED(startRes)) {
-            const s32 batchSize = 64;
-            std::vector<PtmPlayEvent> events(batchSize);
+    FS_Archive extArchive = 0;
+    Result archRes = FSUSER_OpenArchive(&extArchive, ARCHIVE_SHARED_EXTDATA, archPath);
+    if (R_SUCCEEDED(archRes)) {
+        Handle fileHandle = 0;
+        // 官方回忆记录册将最近游玩记录保存在 /play_history.dat（每条 24 字节，前 8 字节为 Title ID）
+        Result fileRes = FSUSER_OpenFile(&fileHandle, extArchive, fsMakePath(PATH_ASCII, "/play_history.dat"), FS_OPEN_READ, 0);
+        if (R_SUCCEEDED(fileRes)) {
+            u64 fileSize = 0;
+            FSFILE_GetSize(fileHandle, &fileSize);
 
-            while (true) {
-                s32 endIndex = 0;
-                Result r = PTMPLAYS_GetPlayHistory(&endIndex, events.data(), startIndex, batchSize);
-                if (R_FAILED(r) || endIndex == startIndex) {
-                    break;
-                }
-                // 计算环形缓冲区本次实际读取的条数
-                s32 fetched = (endIndex > startIndex) ? (endIndex - startIndex) : batchSize;
-                for (s32 i = 0; i < fetched; ++i) {
-                    const u32* dwords = (const u32*)(&events[i]);
-                    size_t dwordCount = sizeof(PtmPlayEvent) / sizeof(u32);
-                    for (size_t d = 1; d < dwordCount; ++d) {
-                        if (dwords[d] == 0x00040000U) {
-                            u64 tid = ((u64)dwords[d] << 32) | (u64)dwords[d - 1];
-                            allHistoryTids.push_back(tid);
-                            break;
+            if (fileSize >= 24) {
+                std::vector<u8> buf((size_t)fileSize);
+                u32 bytesRead = 0;
+                if (R_SUCCEEDED(FSFILE_Read(fileHandle, &bytesRead, 0, buf.data(), (u32)fileSize))) {
+                    size_t entryCount = bytesRead / 24;
+                    // 从文件最末尾（最后一次游玩）倒序遍历，将匹配到的已安装游戏排在最前面
+                    for (int i = (int)entryCount - 1; i >= 0; --i) {
+                        u64 tid = 0;
+                        memcpy(&tid, buf.data() + i * 24, sizeof(u64));
+                        if (installedMap.count(tid) && !addedSet.count(tid)) {
+                            result.push_back(installedMap[tid]);
+                            addedSet.insert(tid);
+                            matchedPlayCount++;
                         }
                     }
+                    g_ptmStatus = "Log:" + std::to_string(matchedPlayCount) + "/" + std::to_string(entryCount);
                 }
-                startIndex = endIndex;
-                if (fetched < batchSize) {
-                    break;
-                }
+            } else {
+                g_ptmStatus = "Log:Empty";
             }
-        }
-        ptmPlaysExit();
-
-        // 从日志最末尾（最新一次游玩）倒序遍历，将匹配到的已安装游戏排在最前面
-        for (int i = (int)allHistoryTids.size() - 1; i >= 0; --i) {
-            u64 tid = allHistoryTids[i];
-            if (installedMap.count(tid) && !addedSet.count(tid)) {
-                result.push_back(installedMap[tid]);
-                addedSet.insert(tid);
-                matchedPlayCount++;
-            }
-        }
-
-        if (R_FAILED(startRes)) {
-            char buf[32];
-            snprintf(buf, sizeof(buf), "StErr:%08lX", startRes);
-            g_ptmStatus = std::string(buf);
+            FSFILE_Close(fileHandle);
         } else {
-            g_ptmStatus = "Play:" + std::to_string(matchedPlayCount) + "/" + std::to_string(allHistoryTids.size());
+            char buf[32];
+            snprintf(buf, sizeof(buf), "NoFile:%08lX", fileRes);
+            g_ptmStatus = std::string(buf);
         }
+        FSUSER_CloseArchive(extArchive);
     } else {
         char buf[32];
-        snprintf(buf, sizeof(buf), "NoPTM:%08lX", ptmRes);
+        snprintf(buf, sizeof(buf), "NoExt:%08lX", archRes);
         g_ptmStatus = std::string(buf);
     }
 
-    // 3. 从未启动过的游戏，按安装顺序从新到旧补充在列表后半部分
+    // 3. 从未在“回忆记录册”中启动过的游戏，按安装顺序从新到旧补充在列表后半部分
     for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
         u64 tid = installedOrder[i];
         if (!addedSet.count(tid)) {
@@ -211,7 +197,6 @@ std::vector<GameEntry> loadRecentGames() {
 
     return result;
 }
-
 
 // 直接运行选中的游戏 (通过 3DS APT 应用跳转服务)
 bool launchTitle(u64 titleId, std::string& msg) {
