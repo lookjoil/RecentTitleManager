@@ -184,7 +184,7 @@ void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int max
         if (curX + adv > maxX) break;
 
         int drawX = (int)(curX + gpos.vtxcoord.left + 0.5f);
-        int drawY = y + baselineOffset + (int)(gpos.vtxcoord.top + 0.5f) - 13; //最后这里的数字可以改文字上下位置
+        int drawY = y + baselineOffset + (int)(gpos.vtxcoord.top + 0.5f) - 15; //最后这里的数字可以改文字上下位置
         drawSysGlyph(fb, drawX, drawY, gpos, c, scale);
 
         curX += adv;
