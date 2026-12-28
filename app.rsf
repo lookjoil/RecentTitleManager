@@ -38,8 +38,8 @@ AccessControlInfo:
   FileSystemAccess:
    - CategorySystemApplication
    #- CategoryHardwareCheck
-   #- CategoryFileSystemTool
-   #- Debug
+   - CategoryFileSystemTool
+   - Debug
    #- TwlCardBackup
    #- TwlNandData
    #- Boss
@@ -51,7 +51,7 @@ AccessControlInfo:
    #- CategorySystemSettings
    #- CardBoard
    #- ExportImportIvs
-   #- DirectSdmcWrite
+   - DirectSdmcWrite
    #- SwitchCleanup
    #- SaveDataMove
    #- Shop
