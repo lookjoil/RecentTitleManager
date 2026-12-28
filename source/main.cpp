@@ -140,7 +140,7 @@ struct GameEntry {
 static Result g_iconErr = 0;
 
 // 自动扫描 SD 卡 Nintendo 3DS 目录并从 NCCH ExeFS 读取 24x24 SMDH 小图标
-// FBI 原版写法：通过 FSUSER_OpenArchive + FSUSER_OpenFile 读取自动解密的 ExeFS:/icon (SMDH)
+// libctru / FBI 源码中实际使用的精确结构体：
 bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
     u32 archivePathData[4] = {
         (u32)(titleId & 0xFFFFFFFF),
@@ -150,23 +150,16 @@ bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
     };
     FS_Path archivePath = { PATH_BINARY, sizeof(archivePathData), archivePathData };
 
-    // FBI 源码中使用的 20 字节低路径结构：
-    // [0]=2 (ExeFS), [1]=0, [2]=0, [3]=0x6E6F6369 ("icon"), [4]=0
-    static const u32 filePathData[5] = { 2, 0, 0, 0x6E6F6369, 0 };
+    // 关键：在 libctru 中，ExeFS 低路径只有 12 字节或 20 字节，但 type=2 时文件名紧跟在 8 字节之后！
+    // 同时 3DS 固件要求文件名末尾补 0 直到 20 字节：{ 2, 0, 'icon', 0, 0 }
+    static const u32 filePathData[5] = { 2, 0, 0x6E6F6369, 0, 0 };
     FS_Path filePath = { PATH_BINARY, sizeof(filePathData), filePathData };
 
-    FS_Archive archive = 0;
-    Result res = FSUSER_OpenArchive(&archive, ARCHIVE_SAVEDATA_AND_CONTENT, archivePath);
-    if (R_FAILED(res)) {
-        g_iconErr = res;
-        return false;
-    }
-
     Handle fileHandle = 0;
-    res = FSUSER_OpenFile(&fileHandle, archive, filePath, FS_OPEN_READ, 0);
+    Result res = FSUSER_OpenFileDirectly(&fileHandle, ARCHIVE_SAVEDATA_AND_CONTENT, archivePath, filePath, FS_OPEN_READ, 0);
     if (R_FAILED(res)) {
-        FSUSER_CloseArchive(archive);
-        g_iconErr = res;
+        // 如果第一款失败，只记录第一次非零错误，避免被最后一个自制软件覆盖
+        if (g_iconErr == 0) g_iconErr = res;
         return false;
     }
 
@@ -175,21 +168,18 @@ bool loadGameSmallIcon(u64 titleId, u16* outIcon) {
     res = FSFILE_Read(fileHandle, &bytesRead, 0, magic, 4);
     if (R_FAILED(res) || bytesRead != 4 || memcmp(magic, "SMDH", 4) != 0) {
         FSFILE_Close(fileHandle);
-        FSUSER_CloseArchive(archive);
-        g_iconErr = R_FAILED(res) ? res : 0xDEAD0001;
         return false;
     }
 
     res = FSFILE_Read(fileHandle, &bytesRead, 0x2040, outIcon, 0x480);
     FSFILE_Close(fileHandle);
-    FSUSER_CloseArchive(archive);
-
-    if (R_FAILED(res) || bytesRead != 0x480) {
-        g_iconErr = R_FAILED(res) ? res : 0xDEAD0002;
-        return false;
+    if (R_SUCCEEDED(res) && bytesRead == 0x480) {
+        g_iconErr = 0x11111111; // 只要有任意一款成功读取，标记为 11111111
+        return true;
     }
-    return true;
+    return false;
 }
+
 
 
 
