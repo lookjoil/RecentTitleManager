@@ -2,6 +2,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -145,7 +148,6 @@ void drawAsciiFallbackChar(u8* fb, int x, int y, char ch, Color c) {
         }
     }
 }
-
 void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int maxX = SCREEN_W - 10) {
     if (!g_hasSysFont) {
         int curX = x;
@@ -190,6 +192,7 @@ void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int max
         curX += adv;
     }
 }
+
 void drawSmallIcon(u8* fb, int dstX, int dstY, const u16* iconData, bool hasIcon) {
     const int iconSize = 24;
     if (!hasIcon || !iconData) {
@@ -296,7 +299,6 @@ struct GameEntry {
     u16 smallIcon[24 * 24];
 };
 
-
 bool loadGameSMDHInfo(u64 titleId, u16* outIcon, std::string& outName) {
     u32 archParams[4] = {
         (u32)(titleId & 0xFFFFFFFF),
@@ -395,20 +397,19 @@ std::vector<GameEntry> loadRecentGames() {
                 if (tid == selfTid || tid == 0x0004000000F3DB50ULL) {
                     continue;
                 }
-if ((tid >> 32) == 0x00040000ULL) {
-    std::string tidStr = formatTitleId(tid);
-    GameEntry entry;
-    entry.titleId = tid;
-    entry.titleIdStr = tidStr;
-    entry.hasCustomName = customNames.count(tidStr) > 0;
-    entry.name = entry.hasCustomName ? customNames[tidStr] : tidStr;
-    entry.smdhLoaded = false;
-    entry.hasIcon = false;
+                if ((tid >> 32) == 0x00040000ULL) {
+                    std::string tidStr = formatTitleId(tid);
+                    GameEntry entry;
+                    entry.titleId = tid;
+                    entry.titleIdStr = tidStr;
+                    entry.hasCustomName = customNames.count(tidStr) > 0;
+                    entry.name = entry.hasCustomName ? customNames[tidStr] : tidStr;
+                    entry.smdhLoaded = false;
+                    entry.hasIcon = false;
 
-    installedMap[tid] = entry;
-    installedOrder.push_back(tid);
-}
-
+                    installedMap[tid] = entry;
+                    installedOrder.push_back(tid);
+                }
             }
         }
     }
@@ -525,6 +526,7 @@ if ((tid >> 32) == 0x00040000ULL) {
 
     return result;
 }
+
 bool launchTitle(u64 titleId, std::string& msg) {
     u8 param[0x300];
     u8 hmac[0x20];
@@ -548,8 +550,59 @@ bool launchTitle(u64 titleId, std::string& msg) {
     }
     return true;
 }
+// 递归清理目录，若 keepLocale 为 true，则保留根目录下的 locale.txt
+bool cleanDirExceptLocale(const std::string& dirPath, bool keepLocale) {
+    DIR* dir = opendir(dirPath.c_str());
+    if (!dir) return false;
+
+    bool keptAny = false;
+    struct dirent* ent;
+    while ((ent = readdir(dir)) != NULL) {
+        std::string name = ent->d_name;
+        if (name == "." || name == "..") continue;
+
+        std::string fullPath = dirPath + "/" + name;
+
+        if (keepLocale) {
+            std::string lowerName = name;
+            std::transform(lowerName.begin(), lowerName.end(), lowerName.begin(), ::tolower);
+            if (lowerName == "locale.txt") {
+                keptAny = true;
+                continue;
+            }
+        }
+
+        struct stat st;
+        if (stat(fullPath.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+            cleanDirExceptLocale(fullPath, false);
+            rmdir(fullPath.c_str());
+        } else {
+            unlink(fullPath.c_str());
+        }
+    }
+    closedir(dir);
+
+    // 如果目录里没有保留 locale.txt，则连带删除空文件夹
+    if (!keptAny) {
+        rmdir(dirPath.c_str());
+    }
+    return true;
+}
+
+void cleanLumaTitleDir(u64 titleId) {
+    char upperTid[32];
+    char lowerTid[32];
+    snprintf(upperTid, sizeof(upperTid), "%016llX", (unsigned long long)titleId);
+    snprintf(lowerTid, sizeof(lowerTid), "%016llx", (unsigned long long)titleId);
+
+    cleanDirExceptLocale(std::string("sdmc:/luma/titles/") + upperTid, true);
+    if (strcmp(upperTid, lowerTid) != 0) {
+        cleanDirExceptLocale(std::string("sdmc:/luma/titles/") + lowerTid, true);
+    }
+}
 
 bool deleteTitleAndTicket(u64 titleId, std::string& msg) {
+    // 1. 删除游戏本体 (00040000) 的 Title 与 Ticket
     Result resTitle = AM_DeleteTitle(MEDIATYPE_SD, titleId);
     Result resTicket = AM_DeleteTicket(titleId);
     if (R_FAILED(resTitle) && R_FAILED(resTicket)) {
@@ -558,7 +611,22 @@ bool deleteTitleAndTicket(u64 titleId, std::string& msg) {
         msg = std::string(buf);
         return false;
     }
-    msg = "Deleted Title & Ticket!";
+
+    // 2. 删除对应的 Updates (0004000E) 和 DLC (0004008C) 的 Title 与 Ticket
+    u64 lowId = titleId & 0x00000000FFFFFFFFULL;
+    u64 updateTid = 0x0004000E00000000ULL | lowId;
+    u64 dlcTid    = 0x0004008C00000000ULL | lowId;
+
+    AM_DeleteTitle(MEDIATYPE_SD, updateTid);
+    AM_DeleteTicket(updateTid);
+
+    AM_DeleteTitle(MEDIATYPE_SD, dlcTid);
+    AM_DeleteTicket(dlcTid);
+
+    // 3. 清理 sdmc:/luma/titles/<TitleID>/ 中除 locale.txt 以外的内容
+    cleanLumaTitleDir(titleId);
+
+    msg = "Deleted Game, Upd, DLC & Luma!";
     return true;
 }
 
