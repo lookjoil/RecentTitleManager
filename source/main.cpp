@@ -642,7 +642,7 @@ void renderUI(std::vector<GameEntry>& games, int cursor, bool confirmDelete, con
     char headerBuf[64];
     snprintf(headerBuf, sizeof(headerBuf), "Games (%d/%d) %s", games.empty() ? 0 : cursor + 1, (int)games.size(), g_ptmStatus.c_str());
 
-    drawMedText(fb, 10, 4, headerBuf, COL_CYAN);
+    drawMedText(fb, 10, 5, headerBuf, COL_CYAN);
     drawRect(fb, 8, 23, 384, 1, COL_GRAY); // 这里的 第3参数 是顶部分割线的 Y 坐标（想往下移就改大，如 21）
 
     if (games.empty()) {
