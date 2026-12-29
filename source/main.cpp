@@ -601,7 +601,7 @@ void cleanLumaTitleDir(u64 titleId) {
     }
 }
 
-bool deleteTitleAndTicket(u64 titleId, std::string& msg) {
+bool deleteTitleAndTicket(u64 titleId, bool deleteExtras, std::string& msg) {
     // 1. 删除游戏本体 (00040000) 的 Title 与 Ticket
     Result resTitle = AM_DeleteTitle(MEDIATYPE_SD, titleId);
     Result resTicket = AM_DeleteTicket(titleId);
@@ -612,21 +612,25 @@ bool deleteTitleAndTicket(u64 titleId, std::string& msg) {
         return false;
     }
 
-    // 2. 删除对应的 Updates (0004000E) 和 DLC (0004008C) 的 Title 与 Ticket
-    u64 lowId = titleId & 0x00000000FFFFFFFFULL;
-    u64 updateTid = 0x0004000E00000000ULL | lowId;
-    u64 dlcTid    = 0x0004008C00000000ULL | lowId;
+    if (deleteExtras) {
+        // 2. 删除对应的 Updates (0004000E) 和 DLC (0004008C) 的 Title 与 Ticket
+        u64 lowId = titleId & 0x00000000FFFFFFFFULL;
+        u64 updateTid = 0x0004000E00000000ULL | lowId;
+        u64 dlcTid    = 0x0004008C00000000ULL | lowId;
 
-    AM_DeleteTitle(MEDIATYPE_SD, updateTid);
-    AM_DeleteTicket(updateTid);
+        AM_DeleteTitle(MEDIATYPE_SD, updateTid);
+        AM_DeleteTicket(updateTid);
 
-    AM_DeleteTitle(MEDIATYPE_SD, dlcTid);
-    AM_DeleteTicket(dlcTid);
+        AM_DeleteTitle(MEDIATYPE_SD, dlcTid);
+        AM_DeleteTicket(dlcTid);
 
-    // 3. 清理 sdmc:/luma/titles/<TitleID>/ 中除 locale.txt 以外的内容
-    cleanLumaTitleDir(titleId);
+        // 3. 清理 sdmc:/luma/titles/<TitleID>/ 中除 locale.txt 以外的内容
+        cleanLumaTitleDir(titleId);
 
-    msg = "Deleted Game, Upd, DLC & Luma!";
+        msg = "Deleted Game, Upd, DLC & Luma!";
+    } else {
+        msg = "Deleted Game Only!";
+    }
     return true;
 }
 
@@ -678,7 +682,7 @@ void renderUI(std::vector<GameEntry>& games, int cursor, bool confirmDelete, con
 
     if (confirmDelete && !games.empty()) {
         drawMedText(fb, 10, 201, "ID:" + games[cursor].titleIdStr, COL_YELLOW);
-        drawMedText(fb, 10, 221, "[X]CONFIRM DELETE   [B]Cancel", COL_RED);
+        drawMedText(fb, 10, 221, "[X]Del All [Y]Game Only [B]Cancel", COL_RED);
     } else {
         if (!games.empty()) {
             drawMedText(fb, 10, 201, "ID:" + games[cursor].titleIdStr, COL_GRAY);
@@ -714,8 +718,9 @@ int main(int argc, char** argv) {
         if (kDown & KEY_START) break;
 
         if (confirmDelete) {
-            if (kDown & KEY_X) {
-                if (!games.empty() && deleteTitleAndTicket(games[cursor].titleId, statusMsg)) {
+            if (kDown & (KEY_X | KEY_Y)) {
+                bool deleteExtras = (kDown & KEY_X) != 0;
+                if (!games.empty() && deleteTitleAndTicket(games[cursor].titleId, deleteExtras, statusMsg)) {
                     games.erase(games.begin() + cursor);
                     if (cursor >= (int)games.size() && cursor > 0) cursor--;
                 }
