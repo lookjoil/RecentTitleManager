@@ -248,7 +248,8 @@ void drawSmallIcon(u8* fb, int dstX, int dstY, const u16* iconData, bool hasIcon
     }
 }
 
-//3std::string decodeUtf16LeToUtf8(const u8* rawBytes, size_t maxChars) {
+//3
+std::string decodeUtf16LeToUtf8(const u8* rawBytes, size_t maxChars) {
     std::string out;
     out.reserve(maxChars * 3);
 
