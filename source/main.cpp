@@ -28,6 +28,12 @@ static const Color COL_RED     = {255,  90,  90};
 static const Color COL_SEL_BG  = { 40,  55,  80};
 static const Color COL_WARN_BG = { 90,  25,  25};
 
+enum SortMode {
+    SORT_RECENT = 0,
+    SORT_NAME   = 1,
+    SORT_TID    = 2
+};
+
 static bool g_hasSysFont = false;
 
 void clearScreen(u8* fb, Color c) {
@@ -70,7 +76,7 @@ inline void blendPixel(u8* fb, int px, int py, Color c, u8 alpha) {
         fb[idx + 2] = (u8)((c.r * a + fb[idx + 2] * inv) / 255);
     }
 }
-
+//2
 void drawSysGlyph(u8* fb, int dstX, int dstY, const fontGlyphPos_s& gpos, Color c, float scale) {
     const u8* sheet = (const u8*)fontGetGlyphSheetTex(NULL, gpos.sheetIndex);
     if (!sheet) return;
@@ -148,6 +154,7 @@ void drawAsciiFallbackChar(u8* fb, int x, int y, char ch, Color c) {
         }
     }
 }
+
 void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int maxX = SCREEN_W - 10) {
     if (!g_hasSysFont) {
         int curX = x;
@@ -159,7 +166,7 @@ void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int max
         return;
     }
 
-    const float scale = 0.76f; //文字大小
+    const float scale = 0.76f;
     TGLP_s* tglp = fontGetGlyphInfo(NULL);
     int baselineOffset = (int)(tglp->baselinePos * scale);
 
@@ -186,7 +193,7 @@ void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int max
         if (curX + adv > maxX) break;
 
         int drawX = (int)(curX + gpos.vtxcoord.left + 0.5f);
-        int drawY = y + baselineOffset + (int)(gpos.vtxcoord.top + 0.5f) - 17; //最后这里的数字可以改文字上下位置
+        int drawY = y + baselineOffset + (int)(gpos.vtxcoord.top + 0.5f) - 17;
         drawSysGlyph(fb, drawX, drawY, gpos, c, scale);
 
         curX += adv;
@@ -239,7 +246,7 @@ void drawSmallIcon(u8* fb, int dstX, int dstY, const u16* iconData, bool hasIcon
         }
     }
 }
-
+//3
 std::string decodeUtf16LeToUtf8(const u8* rawBytes, size_t maxChars) {
     std::string out;
     out.reserve(maxChars * 3);
@@ -349,6 +356,62 @@ bool loadGameSMDHInfo(u64 titleId, u16* outIcon, std::string& outName) {
 
     return true;
 }
+
+void ensureAllSMDHLoaded(std::vector<GameEntry>& games) {
+    for (auto& g : games) {
+        if (!g.smdhLoaded) {
+            std::string smdhName;
+            g.hasIcon = loadGameSMDHInfo(g.titleId, g.smallIcon, smdhName);
+            if (!g.hasCustomName && !smdhName.empty()) {
+                g.name = smdhName;
+            }
+            g.smdhLoaded = true;
+        }
+    }
+}
+
+std::string toLowerAscii(const std::string& s) {
+    std::string out = s;
+    for (char& ch : out) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = (char)(ch - 'A' + 'a');
+        }
+    }
+    return out;
+}
+
+void sortGameList(std::vector<GameEntry>& games, SortMode mode) {
+    if (mode == SORT_NAME) {
+        ensureAllSMDHLoaded(games);
+        std::sort(games.begin(), games.end(), [](const GameEntry& a, const GameEntry& b) {
+            std::string la = toLowerAscii(a.name);
+            std::string lb = toLowerAscii(b.name);
+            if (la != lb) return la < lb;
+            return a.titleId < b.titleId;
+        });
+    } else if (mode == SORT_TID) {
+        std::sort(games.begin(), games.end(), [](const GameEntry& a, const GameEntry& b) {
+            return a.titleId < b.titleId;
+        });
+    }
+}
+
+std::string promptSearchKeyword() {
+    SwkbdState swkbd;
+    char inputBuf[128] = {0};
+
+    swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, 64);
+    swkbdSetHintText(&swkbd, "Enter Game Name or Title ID");
+    swkbdSetFeatures(&swkbd, SWKBD_PREDICTIVE_INPUT);
+
+    SwkbdButton btn = swkbdInputText(&swkbd, inputBuf, sizeof(inputBuf));
+    if (btn != SWKBD_BUTTON_CONFIRM) {
+        return "";
+    }
+    return std::string(inputBuf);
+}
+
+//4
 std::unordered_map<std::string, std::string> loadCustomNames() {
     std::unordered_map<std::string, std::string> map;
     FILE* f = fopen("sdmc:/3ds/titles.txt", "r");
@@ -527,6 +590,7 @@ std::vector<GameEntry> loadRecentGames() {
     return result;
 }
 
+//5
 bool launchTitle(u64 titleId, std::string& msg) {
     u8 param[0x300];
     u8 hmac[0x20];
@@ -550,7 +614,7 @@ bool launchTitle(u64 titleId, std::string& msg) {
     }
     return true;
 }
-// 递归清理目录，若 keepLocale 为 true，则保留根目录下的 locale.txt
+
 bool cleanDirExceptLocale(const std::string& dirPath, bool keepLocale) {
     DIR* dir = opendir(dirPath.c_str());
     if (!dir) return false;
@@ -582,7 +646,6 @@ bool cleanDirExceptLocale(const std::string& dirPath, bool keepLocale) {
     }
     closedir(dir);
 
-    // 如果目录里没有保留 locale.txt，则连带删除空文件夹
     if (!keptAny) {
         rmdir(dirPath.c_str());
     }
@@ -602,7 +665,6 @@ void cleanLumaTitleDir(u64 titleId) {
 }
 
 bool deleteTitleAndTicket(u64 titleId, bool deleteExtras, std::string& msg) {
-    // 1. 删除游戏本体 (00040000) 的 Title 与 Ticket
     Result resTitle = AM_DeleteTitle(MEDIATYPE_SD, titleId);
     Result resTicket = AM_DeleteTicket(titleId);
     if (R_FAILED(resTitle) && R_FAILED(resTicket)) {
@@ -613,7 +675,6 @@ bool deleteTitleAndTicket(u64 titleId, bool deleteExtras, std::string& msg) {
     }
 
     if (deleteExtras) {
-        // 2. 删除对应的 Updates (0004000E) 和 DLC (0004008C) 的 Title 与 Ticket
         u64 lowId = titleId & 0x00000000FFFFFFFFULL;
         u64 updateTid = 0x0004000E00000000ULL | lowId;
         u64 dlcTid    = 0x0004008C00000000ULL | lowId;
@@ -624,7 +685,6 @@ bool deleteTitleAndTicket(u64 titleId, bool deleteExtras, std::string& msg) {
         AM_DeleteTitle(MEDIATYPE_SD, dlcTid);
         AM_DeleteTicket(dlcTid);
 
-        // 3. 清理 sdmc:/luma/titles/<TitleID>/ 中除 locale.txt 以外的内容
         cleanLumaTitleDir(titleId);
 
         msg = "Deleted Game, Upd, DLC & Luma!";
@@ -634,16 +694,19 @@ bool deleteTitleAndTicket(u64 titleId, bool deleteExtras, std::string& msg) {
     return true;
 }
 
-void renderUI(std::vector<GameEntry>& games, int cursor, bool confirmDelete, const std::string& statusMsg) {
+//6
+void renderUI(std::vector<GameEntry>& games, int cursor, SortMode sortMode, bool confirmDelete, const std::string& statusMsg) {
     u16 fbW = 0, fbH = 0;
     u8* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
     clearScreen(fb, COL_BG);
 
+    const char* sortLabel = (sortMode == SORT_RECENT) ? "Recent" : (sortMode == SORT_NAME ? "Name" : "ID");
     char headerBuf[64];
-    snprintf(headerBuf, sizeof(headerBuf), "Games (%d/%d) %s", games.empty() ? 0 : cursor + 1, (int)games.size(), g_ptmStatus.c_str());
+    snprintf(headerBuf, sizeof(headerBuf), "Games (%d/%d) [%s] %s",
+             games.empty() ? 0 : cursor + 1, (int)games.size(), sortLabel, g_ptmStatus.c_str());
 
     drawMedText(fb, 10, 5, headerBuf, COL_CYAN);
-    drawRect(fb, 8, 23, 384, 1, COL_GRAY); // 这里的 第3参数 是顶部分割线的 Y 坐标（想往下移就改大，如 21）
+    drawRect(fb, 8, 23, 384, 1, COL_GRAY);
 
     if (games.empty()) {
         drawMedText(fb, 20, 95, "No SD Games Found.", COL_GRAY);
@@ -653,9 +716,8 @@ void renderUI(std::vector<GameEntry>& games, int cursor, bool confirmDelete, con
         if (cursor >= maxVisible) startIdx = cursor - maxVisible + 1;
         int endIdx = std::min((int)games.size(), startIdx + maxVisible);
 
-        int rowY = 30; //列表起始坐标
+        int rowY = 30;
         for (int i = startIdx; i < endIdx; ++i) {
-            // 懒加载：仅当该游戏首次出现在屏幕上时，才读取它的 SMDH 图标与名称
             if (!games[i].smdhLoaded) {
                 std::string smdhName;
                 games[i].hasIcon = loadGameSMDHInfo(games[i].titleId, games[i].smallIcon, smdhName);
@@ -664,7 +726,7 @@ void renderUI(std::vector<GameEntry>& games, int cursor, bool confirmDelete, con
                 }
                 games[i].smdhLoaded = true;
             }
-            
+
             bool isSelected = (i == cursor);
             if (isSelected) {
                 drawRect(fb, 8, rowY - 1, 384, 26, confirmDelete ? COL_WARN_BG : COL_SEL_BG);
@@ -672,25 +734,29 @@ void renderUI(std::vector<GameEntry>& games, int cursor, bool confirmDelete, con
             }
 
             drawSmallIcon(fb, 24, rowY, games[i].smallIcon, games[i].hasIcon);
-            drawMedText(fb, 54, rowY + 6, games[i].name, isSelected ? COL_YELLOW : COL_WHITE, 388);
+            const std::string& displayStr = (sortMode == SORT_TID) ? games[i].titleIdStr : games[i].name;
+            drawMedText(fb, 54, rowY + 6, displayStr, isSelected ? COL_YELLOW : COL_WHITE, 388);
 
             rowY += 27;
         }
     }
 
-    drawRect(fb, 8, 195, 384, 1, COL_GRAY); // 这里的 第3参数 是底部分割线的 Y 坐标（想往下移就改大，如 21）
+    drawRect(fb, 8, 195, 384, 1, COL_GRAY);
 
     if (confirmDelete && !games.empty()) {
         drawMedText(fb, 10, 201, "ID:" + games[cursor].titleIdStr, COL_YELLOW);
         drawMedText(fb, 10, 221, "[X]Del All [Y]Game Only [B]Cancel", COL_RED);
     } else {
         if (!games.empty()) {
-            drawMedText(fb, 10, 201, "ID:" + games[cursor].titleIdStr, COL_GRAY);
+            std::string subInfo = (sortMode == SORT_TID)
+                ? ("Name:" + games[cursor].name)
+                : ("ID:" + games[cursor].titleIdStr);
+            drawMedText(fb, 10, 201, subInfo, COL_GRAY, 388);
         }
         if (!statusMsg.empty()) {
             drawMedText(fb, 10, 221, statusMsg, COL_GREEN);
         } else {
-            drawMedText(fb, 10, 221, "[A]Run [X]Del [L/R]Pg [START]Exit", COL_WHITE);
+            drawMedText(fb, 10, 221, "[A]Run [X]Del [L]Sort [R]Find [</>]Pg", COL_WHITE);
         }
     }
 
@@ -709,8 +775,9 @@ int main(int argc, char** argv) {
     std::string statusMsg = R_SUCCEEDED(amRes) ? "" : "amInit failed!";
 
     int cursor = 0;
+    SortMode sortMode = SORT_RECENT;
     bool confirmDelete = false;
-    renderUI(games, cursor, confirmDelete, statusMsg);
+    renderUI(games, cursor, sortMode, confirmDelete, statusMsg);
 
     while (aptMainLoop()) {
         hidScanInput();
@@ -725,32 +792,71 @@ int main(int argc, char** argv) {
                     if (cursor >= (int)games.size() && cursor > 0) cursor--;
                 }
                 confirmDelete = false;
-                renderUI(games, cursor, confirmDelete, statusMsg);
+                renderUI(games, cursor, sortMode, confirmDelete, statusMsg);
             } else if (kDown & KEY_B) {
                 confirmDelete = false;
                 statusMsg = "Canceled.";
-                renderUI(games, cursor, confirmDelete, statusMsg);
+                renderUI(games, cursor, sortMode, confirmDelete, statusMsg);
             }
         } else {
             if ((kDown & KEY_UP) && !games.empty()) {
                 cursor = (cursor - 1 + (int)games.size()) % (int)games.size();
                 statusMsg.clear();
-                renderUI(games, cursor, confirmDelete, statusMsg);
+                renderUI(games, cursor, sortMode, confirmDelete, statusMsg);
             } else if ((kDown & KEY_DOWN) && !games.empty()) {
                 cursor = (cursor + 1) % (int)games.size();
                 statusMsg.clear();
-                renderUI(games, cursor, confirmDelete, statusMsg);
-            } else if ((kDown & KEY_L) && !games.empty()) {
+                renderUI(games, cursor, sortMode, confirmDelete, statusMsg);
+            } else if ((kDown & KEY_LEFT) && !games.empty()) {
                 cursor = std::max(0, cursor - 6);
                 statusMsg.clear();
-                renderUI(games, cursor, confirmDelete, statusMsg);
-            } else if ((kDown & KEY_R) && !games.empty()) {
+                renderUI(games, cursor, sortMode, confirmDelete, statusMsg);
+            } else if ((kDown & KEY_RIGHT) && !games.empty()) {
                 cursor = std::min((int)games.size() - 1, cursor + 6);
                 statusMsg.clear();
-                renderUI(games, cursor, confirmDelete, statusMsg);
+                renderUI(games, cursor, sortMode, confirmDelete, statusMsg);
+            } else if ((kDown & KEY_L) && !games.empty()) {
+                u64 selectedTid = games[cursor].titleId;
+                sortMode = (sortMode == SORT_NAME) ? SORT_TID : SORT_NAME;
+                sortGameList(games, sortMode);
+                for (int i = 0; i < (int)games.size(); ++i) {
+                    if (games[i].titleId == selectedTid) {
+                        cursor = i;
+                        break;
+                    }
+                }
+                statusMsg = (sortMode == SORT_NAME) ? "Sorted by Name." : "Sorted by Title ID.";
+                renderUI(games, cursor, sortMode, confirmDelete, statusMsg);
+            } else if ((kDown & KEY_R) && !games.empty()) {
+                std::string kw = promptSearchKeyword();
+                if (!kw.empty()) {
+                    ensureAllSMDHLoaded(games);
+                    std::string lowerKw = toLowerAscii(kw);
+                    int foundIdx = -1;
+                    int total = (int)games.size();
+                    for (int step = 1; step <= total; ++step) {
+                        int idx = (cursor + step) % total;
+                        std::string lowerName = toLowerAscii(games[idx].name);
+                        std::string lowerTid  = toLowerAscii(games[idx].titleIdStr);
+                        if (lowerName.find(lowerKw) != std::string::npos ||
+                            lowerTid.find(lowerKw) != std::string::npos) {
+                            foundIdx = idx;
+                            break;
+                        }
+                    }
+                    if (foundIdx >= 0) {
+                        cursor = foundIdx;
+                        statusMsg = "Found: " + games[cursor].name;
+                    } else {
+                        statusMsg = "Not found: " + kw;
+                    }
+                } else {
+                    statusMsg = "Search canceled.";
+                }
+                renderUI(games, cursor, sortMode, confirmDelete, statusMsg);
             } else if ((kDown & KEY_A) && !games.empty()) {
                 statusMsg = "Launching...";
-                renderUI(games, cursor, confirmDelete, statusMsg);
+                renderUI(games, cursor, sortMode, confirmDelete, statusMsg);
                 gspWaitForVBlank();
 
                 if (R_SUCCEEDED(amRes)) {
@@ -765,12 +871,12 @@ int main(int argc, char** argv) {
                     break;
                 } else {
                     amRes = amInit();
-                    renderUI(games, cursor, confirmDelete, statusMsg);
+                    renderUI(games, cursor, sortMode, confirmDelete, statusMsg);
                 }
             } else if ((kDown & KEY_X) && !games.empty()) {
                 confirmDelete = true;
                 statusMsg.clear();
-                renderUI(games, cursor, confirmDelete, statusMsg);
+                renderUI(games, cursor, sortMode, confirmDelete, statusMsg);
             }
         }
         gspWaitForVBlank();
