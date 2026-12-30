@@ -29,9 +29,10 @@ static const Color COL_SEL_BG  = { 40,  55,  80};
 static const Color COL_WARN_BG = { 90,  25,  25};
 
 enum SortMode {
-    SORT_RECENT = 0,
-    SORT_NAME   = 1,
-    SORT_TID    = 2
+    SORT_RECENT  = 0,
+    SORT_NAME    = 1,
+    SORT_TID     = 2,
+    SORT_INSTALL = 3
 };
 
 static bool g_hasSysFont = false;
@@ -246,6 +247,7 @@ void drawSmallIcon(u8* fb, int dstX, int dstY, const u16* iconData, bool hasIcon
         }
     }
 }
+
 //3
 std::string decodeUtf16LeToUtf8(const u8* rawBytes, size_t maxChars) {
     std::string out;
@@ -298,6 +300,7 @@ std::string decodeUtf16LeToUtf8(const u8* rawBytes, size_t maxChars) {
 
 struct GameEntry {
     u64 titleId;
+    int installIndex;
     std::string titleIdStr;
     std::string name;
     bool hasCustomName;
@@ -393,6 +396,10 @@ void sortGameList(std::vector<GameEntry>& games, SortMode mode) {
         std::sort(games.begin(), games.end(), [](const GameEntry& a, const GameEntry& b) {
             return a.titleId < b.titleId;
         });
+    } else if (mode == SORT_INSTALL) {
+        std::sort(games.begin(), games.end(), [](const GameEntry& a, const GameEntry& b) {
+            return a.installIndex > b.installIndex;
+        });
     }
 }
 
@@ -464,6 +471,7 @@ std::vector<GameEntry> loadRecentGames() {
                     std::string tidStr = formatTitleId(tid);
                     GameEntry entry;
                     entry.titleId = tid;
+                    entry.installIndex = (int)installedOrder.size();
                     entry.titleIdStr = tidStr;
                     entry.hasCustomName = customNames.count(tidStr) > 0;
                     entry.name = entry.hasCustomName ? customNames[tidStr] : tidStr;
@@ -700,7 +708,11 @@ void renderUI(std::vector<GameEntry>& games, int cursor, SortMode sortMode, bool
     u8* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
     clearScreen(fb, COL_BG);
 
-    const char* sortLabel = (sortMode == SORT_RECENT) ? "Recent" : (sortMode == SORT_NAME ? "Name" : "ID");
+    const char* sortLabel = "Recent";
+    if (sortMode == SORT_NAME) sortLabel = "Name";
+    else if (sortMode == SORT_TID) sortLabel = "ID";
+    else if (sortMode == SORT_INSTALL) sortLabel = "Install";
+
     char headerBuf[64];
     snprintf(headerBuf, sizeof(headerBuf), "Games (%d/%d) [%s] %s",
              games.empty() ? 0 : cursor + 1, (int)games.size(), sortLabel, g_ptmStatus.c_str());
@@ -817,7 +829,13 @@ int main(int argc, char** argv) {
                 renderUI(games, cursor, sortMode, confirmDelete, statusMsg);
             } else if ((kDown & KEY_L) && !games.empty()) {
                 u64 selectedTid = games[cursor].titleId;
-                sortMode = (sortMode == SORT_NAME) ? SORT_TID : SORT_NAME;
+                if (sortMode == SORT_RECENT || sortMode == SORT_INSTALL) {
+                    sortMode = SORT_NAME;
+                } else if (sortMode == SORT_NAME) {
+                    sortMode = SORT_TID;
+                } else {
+                    sortMode = SORT_INSTALL;
+                }
                 sortGameList(games, sortMode);
                 for (int i = 0; i < (int)games.size(); ++i) {
                     if (games[i].titleId == selectedTid) {
@@ -825,7 +843,9 @@ int main(int argc, char** argv) {
                         break;
                     }
                 }
-                statusMsg = (sortMode == SORT_NAME) ? "Sorted by Name." : "Sorted by Title ID.";
+                if (sortMode == SORT_NAME) statusMsg = "Sorted by Name.";
+                else if (sortMode == SORT_TID) statusMsg = "Sorted by Title ID.";
+                else statusMsg = "Sorted by Install Time.";
                 renderUI(games, cursor, sortMode, confirmDelete, statusMsg);
             } else if ((kDown & KEY_R) && !games.empty()) {
                 std::string kw = promptSearchKeyword();
