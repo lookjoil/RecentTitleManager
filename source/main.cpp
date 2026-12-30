@@ -77,6 +77,7 @@ inline void blendPixel(u8* fb, int px, int py, Color c, u8 alpha) {
         fb[idx + 2] = (u8)((c.r * a + fb[idx + 2] * inv) / 255);
     }
 }
+//2
 void drawSysGlyph(u8* fb, int dstX, int dstY, const fontGlyphPos_s& gpos, Color c, float scale) {
     const u8* sheet = (const u8*)fontGetGlyphSheetTex(NULL, gpos.sheetIndex);
     if (!sheet) return;
@@ -246,7 +247,8 @@ void drawSmallIcon(u8* fb, int dstX, int dstY, const u16* iconData, bool hasIcon
         }
     }
 }
-std::string decodeUtf16LeToUtf8(const u8* rawBytes, size_t maxChars) {
+
+//3std::string decodeUtf16LeToUtf8(const u8* rawBytes, size_t maxChars) {
     std::string out;
     out.reserve(maxChars * 3);
 
@@ -297,6 +299,7 @@ std::string decodeUtf16LeToUtf8(const u8* rawBytes, size_t maxChars) {
 
 struct GameEntry {
     u64 titleId;
+    int recentIndex;
     int installIndex;
     std::string titleIdStr;
     std::string name;
@@ -381,7 +384,11 @@ std::string toLowerAscii(const std::string& s) {
 }
 
 void sortGameList(std::vector<GameEntry>& games, SortMode mode) {
-    if (mode == SORT_NAME) {
+    if (mode == SORT_RECENT) {
+        std::sort(games.begin(), games.end(), [](const GameEntry& a, const GameEntry& b) {
+            return a.recentIndex < b.recentIndex;
+        });
+    } else if (mode == SORT_NAME) {
         ensureAllSMDHLoaded(games);
         std::sort(games.begin(), games.end(), [](const GameEntry& a, const GameEntry& b) {
             std::string la = toLowerAscii(a.name);
@@ -430,6 +437,7 @@ bool promptSearchKeyword(std::string& outKw) {
     outKw = std::string(inputBuf);
     return true;
 }
+//4
 std::unordered_map<std::string, std::string> loadCustomNames() {
     std::unordered_map<std::string, std::string> map;
     FILE* f = fopen("sdmc:/3ds/titles.txt", "r");
@@ -482,6 +490,7 @@ std::vector<GameEntry> loadRecentGames() {
                     std::string tidStr = formatTitleId(tid);
                     GameEntry entry;
                     entry.titleId = tid;
+                    entry.recentIndex = 0;
                     entry.installIndex = (int)installedOrder.size();
                     entry.titleIdStr = tidStr;
                     entry.hasCustomName = customNames.count(tidStr) > 0;
@@ -606,8 +615,13 @@ std::vector<GameEntry> loadRecentGames() {
         }
     }
 
+    for (size_t i = 0; i < result.size(); ++i) {
+        result[i].recentIndex = (int)i;
+    }
+
     return result;
 }
+//5
 bool launchTitle(u64 titleId, std::string& msg) {
     u8 param[0x300];
     u8 hmac[0x20];
@@ -710,6 +724,8 @@ bool deleteTitleAndTicket(u64 titleId, bool deleteExtras, std::string& msg) {
     }
     return true;
 }
+
+//6
 void renderUI(std::vector<GameEntry>& games, int cursor, SortMode sortMode, const std::string& filterKw, bool confirmDelete, const std::string& statusMsg) {
     u16 fbW = 0, fbH = 0;
     u8* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
@@ -850,17 +866,12 @@ int main(int argc, char** argv) {
                 statusMsg.clear();
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
             } else if ((kDown & KEY_L) && !allGames.empty()) {
-                if (sortMode == SORT_RECENT || sortMode == SORT_INSTALL) {
-                    sortMode = SORT_NAME;
-                } else if (sortMode == SORT_NAME) {
-                    sortMode = SORT_TID;
-                } else {
-                    sortMode = SORT_INSTALL;
-                }
+                sortMode = (SortMode)(((int)sortMode + 1) % 4);
                 sortGameList(allGames, sortMode);
                 games = buildFilteredGames(allGames, filterKw);
                 cursor = 0;
-                if (sortMode == SORT_NAME) statusMsg = "Sorted by Name.";
+                if (sortMode == SORT_RECENT) statusMsg = "Sorted by Recent Play.";
+                else if (sortMode == SORT_NAME) statusMsg = "Sorted by Name.";
                 else if (sortMode == SORT_TID) statusMsg = "Sorted by Title ID.";
                 else statusMsg = "Sorted by Install Time.";
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
