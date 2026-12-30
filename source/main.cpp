@@ -456,16 +456,19 @@ bool promptSearchKeyword(std::string& outKw) {
     SwkbdState swkbd;
     char inputBuf[128] = {0};
 
-    swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, 64);
-    swkbdSetHintText(&swkbd, "Enter Game Name or Title ID");
-    swkbdSetFeatures(&swkbd, SWKBD_PREDICTIVE_INPUT);
+    swkbdInit(&swkbd, SWKBD_TYPE_QWERTY, 2, 64);
+    swkbdSetHintText(&swkbd, "Keyword (or leave empty for ALL games)");
+    swkbdSetInitialText(&swkbd, outKw.c_str());
+    swkbdSetFeatures(&swkbd, SWKBD_ALLOW_HOME | SWKBD_ALLOW_RESET | SWKBD_ALLOW_POWER);
+    swkbdSetButton(&swkbd, SWKBD_BUTTON_LEFT, "Cancel", false);
+    swkbdSetButton(&swkbd, SWKBD_BUTTON_RIGHT, "Search", true);
 
     SwkbdButton btn = swkbdInputText(&swkbd, inputBuf, sizeof(inputBuf));
-    if (btn != SWKBD_BUTTON_CONFIRM) {
-        return false;
+    if (btn == SWKBD_BUTTON_RIGHT) {
+        outKw = std::string(inputBuf);
+        return true;
     }
-    outKw = std::string(inputBuf);
-    return true;
+    return false;
 }
 
 //4
