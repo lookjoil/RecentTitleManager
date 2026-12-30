@@ -867,7 +867,13 @@ int main(int argc, char** argv) {
                 statusMsg.clear();
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
             } else if ((kDown & KEY_L) && !allGames.empty()) {
-                sortMode = (SortMode)(((int)sortMode + 1) % 4);
+                SortMode nextMode = (SortMode)(((int)sortMode + 1) % 4);
+                if (nextMode == SORT_NAME) {
+                    statusMsg = "Loading names, please wait...";
+                    renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
+                    gspWaitForVBlank();
+                }
+                sortMode = nextMode;
                 sortGameList(allGames, sortMode);
                 games = buildFilteredGames(allGames, filterKw);
                 cursor = 0;
@@ -880,6 +886,9 @@ int main(int argc, char** argv) {
                 std::string kw;
                 if (promptSearchKeyword(kw)) {
                     if (!kw.empty()) {
+                        statusMsg = "Searching, please wait...";
+                        renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
+                        gspWaitForVBlank();
                         ensureAllSMDHLoaded(allGames);
                     }
                     filterKw = kw;
