@@ -1,109 +1,77 @@
+# RecentTitleManager
 
-RecentTitleManager
+A fast, lightweight Nintendo 3DS homebrew application built with `libctru` for browsing, sorting, searching, launching, and uninstalling installed SD card games.
 
-A lightweight Nintendo 3DS homebrew application that sorts installed SD card games by last played time, displays SMDH icons and multi-language titles, launches titles directly, and manages full or base-only Title/Ticket deletion.
-一款轻量级的 Nintendo 3DS 自制软件，支持按最近游玩时间自动排序已安装的 SD 卡游戏，显示游戏图标与多语言名称，并提供一键快捷启动与双模式确认卸载功能。
+一款基于 `libctru` 开发的轻量级任天堂 3DS 自制程序，用于快速浏览、排序、搜索、启动以及卸载 SD 卡上安装的游戏。
 
-English
+---
 
+## Features / 功能特性
 
-Features
+- **4 Sorting Modes / 4 种排序方式**:
+  - **Recent (`[Recent]`)**: Default mode on startup; sorts games by last played time read from system activity log (`PTM` extdata). / 启动默认模式，读取系统游玩记录按最后游玩时间倒序排列。
+  - **Name (`[Name]`)**: Sorts games alphabetically by title name (supports custom names in `sdmc:/3ds/titles.txt` and SMDH metadata). / 按游戏名称字母顺序排序（支持自定义名称与 SMDH 多语言标题）。
+  - **Title ID (`[ID]`)**: Sorts games by 16-digit Title ID and displays Title IDs directly in the main list (with game names shown in the footer). / 按 16 位 Title ID 排序，并在主列表中直接显示 Title ID（底部信息栏同步显示游戏名称）。
+  - **Install Time (`[Install]`)**: Sorts games by installation order with the most recently installed titles listed first. / 按游戏安装时间倒序排列（最新安装的游戏排在最前面）。
+- **Instant Search & Filter / 搜索与结果过滤**:
+  - Press `R` to open the 3DS system keyboard and filter the list by **Game Name** (case-insensitive) or **Title ID**. / 按 `R` 键调出系统软键盘，输入**游戏名称**（不区分大小写）或 **Title ID** 过滤并仅显示匹配的游戏列表。
+  - Press `B` (or submit an empty search) to clear the filter and return to the full game list. / 按 `B` 键（或提交空搜索词）即可清空搜索过滤并恢复完整列表。
+- **Fast Lazy-Loading UI / 懒加载高速界面**:
+  - Renders 24x24 game icons and system fonts smoothly with on-demand SMDH loading and status indicators when batch-loading names. / 支持 24x24 游戏图标与系统字体渲染，采用按需懒加载机制，批量读取名称时提供等待提示。
+- **Flexible Uninstallation / 灵活卸载清理**:
+  - Delete the base game along with its Updates (`0004000E`), DLC (`0004008C`), tickets, and `sdmc:/luma/titles/<TitleID>/` files (preserving `locale.txt`), or delete only the base game. / 支持连带删除游戏本体、更新补丁（`0004000E`）、DLC（`0004008C`）、对应 Ticket 及 `sdmc:/luma/titles/<TitleID>/` 目录（自动保留 `locale.txt`），也可选择仅删除游戏本体。
 
-• Smart Activity Sorting: Reads the 3DS Activity Log shared extdata (0xF000000B) to sort installed SD card applications (00040000xxxxxxxx) by their most recent play timestamp (most recent first). Unplayed titles are appended in reverse installation order.
-• SMDH Icon & Multi-Language Title Rendering: Lazily loads 24x24 game icons and localized titles directly from game SMDH metadata using the 3DS shared system font (with ASCII bitmap fallback).
-• Direct Application Jump: Launches any selected title directly via the 3DS APT application jump service (APT_DoApplicationJump) without returning to the HOME Menu.
-• Flexible Two-Step Removal (X / Y):
-	• Full Removal (X -> X): Uninstalls the base game (0x00040000), its updates (0x0004000E), and DLC (0x0004008C) along with their tickets (AM_DeleteTitle & AM_DeleteTicket), and cleans up sdmc:/luma/titles/<TitleID>/ while preserving locale.txt.
-	• Base Game Only (X -> Y): Uninstalls only the base game (0x00040000) and its ticket, leaving updates, DLC, and Luma3DS title patches untouched.
-• Custom Title Names (titles.txt): Optionally overrides SMDH titles by mapping 16-character Title IDs to custom display names via sdmc:/3ds/titles.txt.
-• Self-Exclusion: Automatically filters out RecentTitleManager itself from the game list.
+---
 
-Custom Game Names (Optional)
+## Controls / 按键说明
 
-Game names are loaded automatically from SMDH metadata, but you can override any title by creating sdmc:/3ds/titles.txt with TITLEID=Name pairs (one per line):
-text
-0004000000030800=Mario Kart 7
-0004000000055D00=Pokemon X
-请谨慎使用此类代码。
+### Main List / 主列表界面
 
-Controls
+| Button / 按键 | Action / 功能 |
+| :--- | :--- |
+| **D-Pad Up / Down** (十字键 上/下) | Move cursor up / down (wraps around) / 上下移动光标（支持首尾循环） |
+| **D-Pad Left / Right** (十字键 左/右) | Page up / down (6 titles per page) / 上下翻页（每次跳转 6 项） |
+| **A** | Launch selected game / 直接启动选中的游戏 |
+| **L** | Cycle sort mode (`Recent` → `Name` → `ID` → `Install`) and reset cursor to top / 循环切换排序方式并将光标重置到第一行 |
+| **R** | Search and filter games by Name or Title ID / 输入游戏名称或 Title ID 进行搜索过滤 |
+| **B** | Clear active search filter / 清空当前搜索过滤，恢复完整列表 |
+| **X** | Enter delete confirmation for selected game / 进入选中游戏的删除确认界面 |
+| **START** | Exit to Homebrew Launcher or HOME Menu / 退出程序 |
 
+### Delete Confirmation / 删除确认界面
 
-Button	Action
-D-Pad Up / Down	Move cursor up / down (wraps around)
-L / R	Page up / page down (6 items per page)
-A	Launch selected game
-X	Enter delete confirmation mode:
-• Press X again to delete game, updates, DLC, and Luma files (except locale.txt)
-• Press Y to delete base game only
-• Press B to cancel
-START	Exit application
+| Button / 按键 | Action / 功能 |
+| :--- | :--- |
+| **X** | Delete **Game + Updates + DLC + Tickets + Luma files** (keeps `locale.txt`) / 删除**游戏本体 + 补丁 + DLC + Ticket + Luma 文件夹**（保留 `locale.txt`） |
+| **Y** | Delete **Base Game & Ticket only** / **仅删除游戏本体**及其 Ticket |
+| **B** | Cancel deletion / 取消删除操作 |
 
+---
 
-Installation & Permissions
+## Custom Game Names (Optional) / 自定义游戏名称（可选）
 
-1. Download RecentTitleManager.cia (recommended) or RecentTitleManager.3dsx from Releases.
-2. Install .cia via FBI or place .3dsx in sdmc:/3ds/.
-Note: Accessing Activity Log extdata (0xF000000B) and deleting titles/tickets requires appropriate am / fs service permissions (automatically granted when installed as a .cia on CFW).
+You can override SMDH game names by creating `sdmc:/3ds/titles.txt` with `TitleID=CustomName` entries (one per line):
 
-Building from Source
+如需自定义列表显示的游戏名称，可在 SD 卡创建 `sdmc:/3ds/titles.txt` 文件，按每行 `TitleID=自定义名称` 的格式填写：
 
-1. Install devkitPro with devkitARM, libctru, makerom, and bannertool.
-2. Clone the repository and run make:
-bash
-git clone https://github.com
-cd RecentTitleManager
+```text
+0004000000164800=Pokemon Sun
+0004000000175E00=Pokemon Moon
+```
+
+---
+
+## Installation & Building / 安装与编译
+
+### Installation / 安装方法
+1. Download the latest `.3dsx` or `.cia` release from the [Releases](../../releases) page. / 从 [Releases](../../releases) 页面下载最新的 `.3dsx` 或 `.cia` 文件。
+2. Place `RecentTitleManager.3dsx` into `sdmc:/3ds/` to launch via Homebrew Launcher, or install `RecentTitleManager.cia` using FBI. / 将 `.3dsx` 放入 `sdmc:/3ds/` 通过 Homebrew Launcher 启动，或使用 FBI 安装 `.cia` 到桌面。
+
+### Building from Source / 从源码编译
+Requires [devkitPro](https://devkitpro.org) with `devkitARM` and `libctru` installed:
+
+需要安装配置好 `devkitARM` 与 `libctru` 的 [devkitPro](https://devkitpro.org) 环境：
+
+```bash
 make
-请谨慎使用此类代码。
-
-中文说明
-
-
-功能特性
-
-• 按最近游玩时间智能排序：自动读取 3DS 官方“回忆记录册”共享存档（0xF000000B），解析各游戏的最后游玩时间戳，将 SD 卡上已安装的游戏（00040000xxxxxxxx）按“最近 -> 最久”排序；从未运行过的游戏则按安装顺序从新到旧排在列表后半部分。
-• 游戏图标与多语言名称显示：懒加载读取游戏 SMDH 内的 24x24 小图标与多语言标题，并调用 3DS 系统字库渲染中/日/英等字符（若字库不可用则自动回退到内置点阵字体）。
-• 一键快捷启动：通过 3DS 系统 APT 服务直接跳转运行选中的游戏，无需退回 HOME 菜单。
-• 双模式安全卸载（X / Y 二次确认）：
-	• 彻底清理（X -> X）：删除游戏本体（0x00040000）、更新补丁（0x0004000E）与 DLC（0x0004008C）及其对应的门票（Ticket），同时自动清理 sdmc:/luma/titles/<TitleID>/ 目录下除 locale.txt 之外的所有文件（若无 locale.txt 则连带删除空文件夹）。
-	• 仅删本体（X -> Y）：仅删除游戏本体（0x00040000）与对应门票，保留该游戏的更新补丁、DLC 及 Luma3DS 补丁文件。
-• 自定义游戏名称：支持读取 sdmc:/3ds/titles.txt 配置文件，将 16 位 Title ID 映射为自定义显示名称（优先级高于 SMDH 名称）。
-• 自动排除自身：列表会自动过滤掉 RecentTitleManager 自身，避免误操作或占据首行位置。
-
-自定义名称配置（可选）
-
-程序默认自动读取游戏的 SMDH 名称。如需为特定游戏指定自定义别名，可在 SD 卡创建 sdmc:/3ds/titles.txt，按 16位TitleID=显示名称 的格式逐行添加：
-text
-0004000000030800=Mario Kart 7
-0004000000055D00=Pokemon X
-请谨慎使用此类代码。
-
-按键说明
-
-
-按键	功能
-十字键 上 / 下	上下移动光标（支持首尾循环）
-L / R 键	向上 / 向下翻页（每页 6 项）
-A 键	启动当前选中的游戏
-X 键	进入删除确认状态：
-• 再次按 X 键：删除游戏本体、Updates、DLC 及 Luma 目录中除 locale.txt 外的内容
-• 按 Y 键：仅删除游戏本体（保留 Updates、DLC 和 Luma 文件）
-• 按 B 键：取消删除
-START 键	退出程序
-
-
-安装与权限说明
-
-1. 前往 Releases 页面下载最新的 RecentTitleManager.cia（推荐）或 RecentTitleManager.3dsx。
-2. 使用 FBI 安装 .cia 文件，或将 .3dsx 放入 sdmc:/3ds/ 目录。
-注意：读取“回忆记录册”共享存档及执行卸载操作需要 am 与 fs 系统服务权限（在自制系统下安装 .cia 版本即可正常获取全部权限）。
-
-本地编译
-
-1. 安装 devkitPro 并配置 devkitARM、libctru、makerom 与 bannertool。
-2. 克隆仓库并执行编译：
-bash
-git clone https://github.com
-cd RecentTitleManager
-make
-
+```
