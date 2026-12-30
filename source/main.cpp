@@ -894,6 +894,11 @@ int main(int argc, char** argv) {
                 if (kDown & KEY_Y) delMode = 1;
                 else if (kDown & KEY_A) delMode = 2;
 
+                confirmDelete = false;
+                statusMsg = "Deleting, please wait...";
+                renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
+                gspWaitForVBlank();
+
                 if (!games.empty() && deleteTitleOptions(games[cursor].titleId, delMode, statusMsg)) {
                     u64 delTid = games[cursor].titleId;
                     games.erase(games.begin() + cursor);
@@ -905,14 +910,14 @@ int main(int argc, char** argv) {
                     saveNameCache(allGames);
                     if (cursor >= (int)games.size() && cursor > 0) cursor--;
                 }
-                confirmDelete = false;
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
             } else if (kDown & KEY_B) {
                 confirmDelete = false;
                 statusMsg = "Canceled.";
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
             }
-        } else {
+        }
+        else {
             if ((kDown & KEY_UP) && !games.empty()) {
                 cursor = (cursor - 1 + (int)games.size()) % (int)games.size();
                 statusMsg.clear();
