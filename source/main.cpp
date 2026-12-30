@@ -305,10 +305,27 @@ struct GameEntry {
     std::string titleIdStr;
     std::string name;
     bool hasCustomName;
-    bool smdhLoaded;
+    bool nameLoaded;
+    bool iconLoaded;
     bool hasIcon;
     u16 smallIcon[24 * 24];
 };
+
+static const char* NAME_CACHE_PATH = "sdmc:/3ds/name_cache.txt";
+static bool g_nameCacheDirty = false;
+
+void saveNameCache(const std::vector<GameEntry>& games) {
+    mkdir("sdmc:/3ds", 0777);
+    FILE* f = fopen(NAME_CACHE_PATH, "w");
+    if (!f) return;
+    for (const auto& g : games) {
+        if (g.nameLoaded && !g.hasCustomName && !g.name.empty() && g.name != g.titleIdStr) {
+            fprintf(f, "%s=%s\n", g.titleIdStr.c_str(), g.name.c_str());
+        }
+    }
+    fclose(f);
+    g_nameCacheDirty = false;
+}
 
 bool loadGameSMDHInfo(u64 titleId, u16* outIcon, std::string& outName) {
     u32 archParams[4] = {
@@ -361,16 +378,28 @@ bool loadGameSMDHInfo(u64 titleId, u16* outIcon, std::string& outName) {
     return true;
 }
 
+bool hasAnyUnloadedName(const std::vector<GameEntry>& games) {
+    for (const auto& g : games) {
+        if (!g.nameLoaded) return true;
+    }
+    return false;
+}
+
 void ensureAllSMDHLoaded(std::vector<GameEntry>& games) {
     for (auto& g : games) {
-        if (!g.smdhLoaded) {
+        if (!g.nameLoaded) {
             std::string smdhName;
             g.hasIcon = loadGameSMDHInfo(g.titleId, g.smallIcon, smdhName);
             if (!g.hasCustomName && !smdhName.empty()) {
                 g.name = smdhName;
             }
-            g.smdhLoaded = true;
+            g.nameLoaded = true;
+            g.iconLoaded = true;
+            g_nameCacheDirty = true;
         }
+    }
+    if (g_nameCacheDirty) {
+        saveNameCache(games);
     }
 }
 
@@ -438,10 +467,11 @@ bool promptSearchKeyword(std::string& outKw) {
     outKw = std::string(inputBuf);
     return true;
 }
+
 //4
-std::unordered_map<std::string, std::string> loadCustomNames() {
+std::unordered_map<std::string, std::string> loadNameMapFromFile(const char* path) {
     std::unordered_map<std::string, std::string> map;
-    FILE* f = fopen("sdmc:/3ds/titles.txt", "r");
+    FILE* f = fopen(path, "r");
     if (!f) return map;
     char line[256];
     while (fgets(line, sizeof(line), f)) {
@@ -470,7 +500,8 @@ static std::string g_ptmStatus = "";
 
 std::vector<GameEntry> loadRecentGames() {
     std::vector<GameEntry> result;
-    auto customNames = loadCustomNames();
+    auto customNames = loadNameMapFromFile("sdmc:/3ds/titles.txt");
+    auto cachedNames = loadNameMapFromFile(NAME_CACHE_PATH);
     std::unordered_map<u64, GameEntry> installedMap;
     std::vector<u64> installedOrder;
 
@@ -495,8 +526,17 @@ std::vector<GameEntry> loadRecentGames() {
                     entry.installIndex = (int)installedOrder.size();
                     entry.titleIdStr = tidStr;
                     entry.hasCustomName = customNames.count(tidStr) > 0;
-                    entry.name = entry.hasCustomName ? customNames[tidStr] : tidStr;
-                    entry.smdhLoaded = false;
+                    if (entry.hasCustomName) {
+                        entry.name = customNames[tidStr];
+                        entry.nameLoaded = true;
+                    } else if (cachedNames.count(tidStr) > 0) {
+                        entry.name = cachedNames[tidStr];
+                        entry.nameLoaded = true;
+                    } else {
+                        entry.name = tidStr;
+                        entry.nameLoaded = false;
+                    }
+                    entry.iconLoaded = false;
                     entry.hasIcon = false;
 
                     installedMap[tid] = entry;
@@ -622,6 +662,7 @@ std::vector<GameEntry> loadRecentGames() {
 
     return result;
 }
+
 //5
 bool launchTitle(u64 titleId, std::string& msg) {
     u8 param[0x300];
@@ -759,13 +800,17 @@ void renderUI(std::vector<GameEntry>& games, int cursor, SortMode sortMode, cons
 
         int rowY = 30;
         for (int i = startIdx; i < endIdx; ++i) {
-            if (!games[i].smdhLoaded) {
+            if (!games[i].iconLoaded) {
                 std::string smdhName;
                 games[i].hasIcon = loadGameSMDHInfo(games[i].titleId, games[i].smallIcon, smdhName);
-                if (!games[i].hasCustomName && !smdhName.empty()) {
-                    games[i].name = smdhName;
+                if (!games[i].nameLoaded) {
+                    if (!games[i].hasCustomName && !smdhName.empty()) {
+                        games[i].name = smdhName;
+                    }
+                    games[i].nameLoaded = true;
+                    g_nameCacheDirty = true;
                 }
-                games[i].smdhLoaded = true;
+                games[i].iconLoaded = true;
             }
 
             bool isSelected = (i == cursor);
@@ -840,6 +885,7 @@ int main(int argc, char** argv) {
                             [delTid](const GameEntry& g) { return g.titleId == delTid; }),
                         allGames.end()
                     );
+                    saveNameCache(allGames);
                     if (cursor >= (int)games.size() && cursor > 0) cursor--;
                 }
                 confirmDelete = false;
@@ -868,8 +914,8 @@ int main(int argc, char** argv) {
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
             } else if ((kDown & KEY_L) && !allGames.empty()) {
                 SortMode nextMode = (SortMode)(((int)sortMode + 1) % 4);
-                if (nextMode == SORT_NAME) {
-                    statusMsg = "Loading names, please wait...";
+                if (nextMode == SORT_NAME && hasAnyUnloadedName(allGames)) {
+                    statusMsg = "Caching names, please wait...";
                     renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
                     gspWaitForVBlank();
                 }
@@ -886,9 +932,11 @@ int main(int argc, char** argv) {
                 std::string kw;
                 if (promptSearchKeyword(kw)) {
                     if (!kw.empty()) {
-                        statusMsg = "Searching, please wait...";
-                        renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-                        gspWaitForVBlank();
+                        if (hasAnyUnloadedName(allGames)) {
+                            statusMsg = "Caching names, please wait...";
+                            renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
+                            gspWaitForVBlank();
+                        }
                         ensureAllSMDHLoaded(allGames);
                     }
                     filterKw = kw;
@@ -912,6 +960,9 @@ int main(int argc, char** argv) {
                 statusMsg = "Filter cleared.";
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
             } else if ((kDown & KEY_A) && !games.empty()) {
+                if (g_nameCacheDirty) {
+                    saveNameCache(allGames);
+                }
                 statusMsg = "Launching...";
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
                 gspWaitForVBlank();
@@ -937,6 +988,10 @@ int main(int argc, char** argv) {
             }
         }
         gspWaitForVBlank();
+    }
+
+    if (g_nameCacheDirty) {
+        saveNameCache(allGames);
     }
 
     if (R_SUCCEEDED(amRes)) amExit();
