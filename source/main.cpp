@@ -737,7 +737,20 @@ void cleanLumaTitleDir(u64 titleId) {
     }
 }
 
-bool deleteTitleAndTicket(u64 titleId, bool deleteExtras, std::string& msg) {
+bool deleteTitleOptions(u64 titleId, int mode, std::string& msg) {
+    // mode: 0 = Del All, 1 = Game + Ticket, 2 = Title & Folder Only (Keep Ticket)
+    if (mode == 2) {
+        Result resTitle = AM_DeleteTitle(MEDIATYPE_SD, titleId);
+        if (R_FAILED(resTitle)) {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "Err: %08lX", resTitle);
+            msg = std::string(buf);
+            return false;
+        }
+        msg = "Deleted Title (Ticket Kept)!";
+        return true;
+    }
+
     Result resTitle = AM_DeleteTitle(MEDIATYPE_SD, titleId);
     Result resTicket = AM_DeleteTicket(titleId);
     if (R_FAILED(resTitle) && R_FAILED(resTicket)) {
@@ -747,7 +760,7 @@ bool deleteTitleAndTicket(u64 titleId, bool deleteExtras, std::string& msg) {
         return false;
     }
 
-    if (deleteExtras) {
+    if (mode == 0) {
         u64 lowId = titleId & 0x00000000FFFFFFFFULL;
         u64 updateTid = 0x0004000E00000000ULL | lowId;
         u64 dlcTid    = 0x0004008C00000000ULL | lowId;
@@ -762,10 +775,11 @@ bool deleteTitleAndTicket(u64 titleId, bool deleteExtras, std::string& msg) {
 
         msg = "Deleted Game, Upd, DLC & Luma!";
     } else {
-        msg = "Deleted Game Only!";
+        msg = "Deleted Game & Ticket!";
     }
     return true;
 }
+
 
 //6
 void renderUI(std::vector<GameEntry>& games, int cursor, SortMode sortMode, const std::string& filterKw, bool confirmDelete, const std::string& statusMsg) {
@@ -831,7 +845,7 @@ void renderUI(std::vector<GameEntry>& games, int cursor, SortMode sortMode, cons
 
     if (confirmDelete && !games.empty()) {
         drawMedText(fb, 10, 201, "ID:" + games[cursor].titleIdStr, COL_YELLOW);
-        drawMedText(fb, 10, 221, "[X]Del All [Y]Game Only [B]Cancel", COL_RED);
+        drawMedText(fb, 10, 221, "[X]All [Y]Title & Ticket [A]Title [B]Cancel", COL_RED, 390);
     } else {
         if (!games.empty()) {
             std::string subInfo = (sortMode == SORT_TID)
@@ -875,9 +889,12 @@ int main(int argc, char** argv) {
         if (kDown & KEY_START) break;
 
         if (confirmDelete) {
-            if (kDown & (KEY_X | KEY_Y)) {
-                bool deleteExtras = (kDown & KEY_X) != 0;
-                if (!games.empty() && deleteTitleAndTicket(games[cursor].titleId, deleteExtras, statusMsg)) {
+            if (kDown & (KEY_X | KEY_Y | KEY_A)) {
+                int delMode = 0;
+                if (kDown & KEY_Y) delMode = 1;
+                else if (kDown & KEY_A) delMode = 2;
+
+                if (!games.empty() && deleteTitleOptions(games[cursor].titleId, delMode, statusMsg)) {
                     u64 delTid = games[cursor].titleId;
                     games.erase(games.begin() + cursor);
                     allGames.erase(
