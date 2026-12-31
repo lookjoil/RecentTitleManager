@@ -18,9 +18,9 @@ A fast, lightweight Nintendo 3DS homebrew application built with `libctru` for b
   - Press `R` to open the 3DS software keyboard (`swkbd`) and filter the list by **Game Name** (case-insensitive) or **Title ID**.
   - Press `B` (or submit an empty search) to clear the filter and return to the full game list.
 - **Fast Lazy-Loading & Local Name Cache**:
-  - Renders 24x24 game icons and native system shared fonts smoothly with on-demand SMDH loading, and automatically caches game titles to `sdmc:/3ds/name_cache.txt` for instant sorting and searching on subsequent launches.
-- **3-Tier Flexible Uninstallation (`[X]`)**:
-  - Choose between deleting everything (Game + Updates + DLC + Tickets + Luma files, keeping `locale.txt`), deleting the base game & ticket only (`[Y]`), or deleting only the base game title & folder while keeping the ticket and extras intact (`[A]`).
+  - Renders 24x24 game icons and native system shared fonts smoothly with on-demand SMDH loading, displays `+U` (Update) / `+D` (DLC) / `+Luma` (Luma mods/patches) badges in the footer, and automatically caches game titles to `sdmc:/3ds/name_cache.txt`.
+- **Granular 6-Mode Uninstallation & Fast Luma Cleanup (`[X]`)**:
+  - Delete everything at once (`[X]`), delete base game & ticket only (`[Y]`), delete base game title only while keeping the ticket (`[A]`), or individually remove Updates (`[L]`), DLC (`[R]`), or Luma title files (`[SELECT]`, using native `FSUSER` recursive deletion while preserving `locale.txt` in uppercase Title ID folders).
 
 ### 📦 Installation
 
@@ -40,9 +40,12 @@ A fast, lightweight Nintendo 3DS homebrew application built with `libctru` for b
 - **START**: Exit back to the Homebrew Launcher or HOME Menu.
 
 #### Delete Confirmation
-- **X**: Delete **Game + Updates + DLC + Tickets + Luma files** (keeps `locale.txt`).
+- **X**: Delete **Game + Updates + DLC + Tickets + Luma files** (preserves `locale.txt`).
 - **Y**: Delete **Base Game & Ticket only** (keeps Updates/DLC/Luma).
 - **A**: Delete **Base Game Title & Folder only** (keeps Ticket, Updates, DLC, and Luma files).
+- **L** *(shown when `+U` exists)*: Delete **Updates & Update Ticket only**.
+- **R** *(shown when `+D` exists)*: Delete **DLC & DLC Ticket only**.
+- **SELECT** (`[S]Luma`, *shown when `+Luma` files exist*): Clean **`sdmc:/luma/titles/<TitleID>/` files only** (preserves `locale.txt`).
 - **B**: Cancel deletion.
 
 ### 📝 Custom Game Names & Cache
@@ -65,7 +68,6 @@ make
 ```
 
 ---
-
 ## 简体中文
 
 ### ✨ 项目特点
@@ -79,9 +81,9 @@ make
   - 按 `R` 键调出 3DS 系统原生软键盘（`swkbd`），输入**游戏名称**（不区分大小写）或 **Title ID** 过滤并仅显示匹配的游戏列表。
   - 按 `B` 键（或提交空搜索词）即可清空搜索过滤并恢复完整列表。
 - **懒加载高速界面与本地名称缓存**:
-  - 支持 24×24 游戏图标与 3DS 系统共享字库渲染，采用按需懒加载机制，并自动将读取到的游戏名称缓存至 `sdmc:/3ds/name_cache.txt`，后续启动切换排序或搜索均可毫秒级响应。
-- **三档灵活卸载清理（`[X]` 键）**:
-  - 支持全套彻底删除（游戏本体 + 补丁 + DLC + Ticket + Luma 文件夹，保留 `locale.txt`）、仅删除游戏本体与 Ticket（`[Y]`），以及仅删除游戏 Title 与主体文件夹并保留 Ticket 及补丁/DLC（`[A]`）。
+  - 支持 24×24 游戏图标与 3DS 系统共享字库渲染，采用按需懒加载机制，底部状态栏醒目展示 `+U`（更新补丁）/ `+D`（DLC）/ `+Luma`（Luma 汉化补丁/金手指等文件）标识，并自动将游戏名称缓存至 `sdmc:/3ds/name_cache.txt`。
+- **六档精细化卸载与高速 Luma 清理（`[X]` 键）**:
+  - 支持全套彻底删除（`[X]`）、仅删除游戏本体与 Ticket（`[Y]`）、仅删除游戏 Title 保留 Ticket（`[A]`），以及单独删除更新补丁（`[L]`）、单独删除 DLC（`[R]`）或单独清理 Luma 补丁目录（`[SELECT]`，采用内核级秒删并自动在纯大写 Title ID 目录下保留 `locale.txt`）。
 
 ### 📦 安装方法
 
@@ -101,9 +103,12 @@ make
 - **START 键**: 退出程序返回 Homebrew Launcher 或桌面。
 
 #### 删除确认状态
-- **X 键**: 删除 **游戏本体 + 更新补丁 + DLC + Ticket + Luma 文件夹**（保留 `locale.txt`）。
+- **X 键**: 删除 **游戏本体 + 更新补丁 + DLC + Ticket + Luma 文件夹**（自动保留 `locale.txt`）。
 - **Y 键**: **仅删除游戏本体及 Ticket**（保留更新补丁、DLC 与 Luma 配置）。
 - **A 键**: **仅删除游戏 Title 与主体文件夹**（保留 Ticket、更新补丁、DLC 与 Luma 配置）。
+- **L 键** *（仅存在 `+U` 更新补丁时显示）*: **仅删除更新补丁及更新 Ticket**。
+- **R 键** *（仅存在 `+D` DLC 时显示）*: **仅删除 DLC 及 DLC Ticket**。
+- **SELECT 键**（底部提示 `[S]Luma`，*仅 `sdmc:/luma/titles/<TitleID>/` 下存在除 `locale.txt` 外的补丁/金手指文件时显示*）: **仅高速清理该游戏的 Luma 文件夹内容**（自动保留原 `locale.txt` 跨区设置）。
 - **B 键**: 取消删除操作。
 
 ### 📝 自定义名称与缓存说明
