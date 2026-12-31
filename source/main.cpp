@@ -308,8 +308,13 @@ struct GameEntry {
     bool nameLoaded;
     bool iconLoaded;
     bool hasIcon;
+    bool hasUpdate;
+    bool hasDlc;
+    bool hasLuma;
+    bool lumaChecked;
     u16 smallIcon[24 * 24];
 };
+
 
 static const char* NAME_CACHE_PATH = "sdmc:/3ds/name_cache.txt";
 static bool g_nameCacheDirty = false;
@@ -507,6 +512,8 @@ std::vector<GameEntry> loadRecentGames() {
     auto cachedNames = loadNameMapFromFile(NAME_CACHE_PATH);
     std::unordered_map<u64, GameEntry> installedMap;
     std::vector<u64> installedOrder;
+    std::unordered_set<u32> updateLowIds;
+    std::unordered_set<u32> dlcLowIds;
 
     u64 selfTid = 0;
     APT_GetProgramID(&selfTid);
@@ -516,12 +523,26 @@ std::vector<GameEntry> loadRecentGames() {
         std::vector<u64> tids(count);
         u32 readCount = 0;
         if (R_SUCCEEDED(AM_GetTitleList(&readCount, MEDIATYPE_SD, count, tids.data()))) {
+            // 第一遍：收集更新补丁和 DLC 的 lowId
+            for (u32 i = 0; i < readCount; ++i) {
+                u64 tid = tids[i];
+                u32 highId = (u32)(tid >> 32);
+                u32 lowId  = (u32)(tid & 0xFFFFFFFFULL);
+                if (highId == 0x0004000EULL) {
+                    updateLowIds.insert(lowId);
+                } else if (highId == 0x0004008CULL) {
+                    dlcLowIds.insert(lowId);
+                }
+            }
+
+            // 第二遍：构建游戏主体列表
             for (u32 i = 0; i < readCount; ++i) {
                 u64 tid = tids[i];
                 if (tid == selfTid || tid == 0x0004000000F3DB50ULL) {
                     continue;
                 }
                 if ((tid >> 32) == 0x00040000ULL) {
+                    u32 lowId = (u32)(tid & 0xFFFFFFFFULL);
                     std::string tidStr = formatTitleId(tid);
                     GameEntry entry;
                     entry.titleId = tid;
@@ -541,6 +562,10 @@ std::vector<GameEntry> loadRecentGames() {
                     }
                     entry.iconLoaded = false;
                     entry.hasIcon = false;
+                    entry.hasUpdate = (updateLowIds.count(lowId) > 0);
+                    entry.hasDlc = (dlcLowIds.count(lowId) > 0);
+                    entry.hasLuma = false;
+                    entry.lumaChecked = false;
 
                     installedMap[tid] = entry;
                     installedOrder.push_back(tid);
@@ -667,6 +692,35 @@ std::vector<GameEntry> loadRecentGames() {
 }
 
 //5
+bool dirExists(const char* path) {
+    struct stat st;
+    return (stat(path, &st) == 0 && S_ISDIR(st.st_mode));
+}
+
+void ensureDirRecursive(const std::string& path) {
+    if (path.empty()) return;
+    std::string cur;
+    for (size_t i = 0; i < path.size(); ++i) {
+        cur.push_back(path[i]);
+        if (path[i] == '/' && cur.size() > 6 && !dirExists(cur.c_str())) {
+            mkdir(cur.c_str(), 0777);
+        }
+    }
+    if (!dirExists(path.c_str())) {
+        mkdir(path.c_str(), 0777);
+    }
+}
+
+std::string toUpperAscii(const std::string& s) {
+    std::string out = s;
+    for (char& ch : out) {
+        if (ch >= 'a' && ch <= 'z') {
+            ch = (char)(ch - 'a' + 'A');
+        }
+    }
+    return out;
+}
+
 bool launchTitle(u64 titleId, std::string& msg) {
     u8 param[0x300];
     u8 hmac[0x20];
@@ -691,57 +745,141 @@ bool launchTitle(u64 titleId, std::string& msg) {
     return true;
 }
 
-bool cleanDirExceptLocale(const std::string& dirPath, bool keepLocale) {
+static std::vector<u16> utf8ToFsUtf16(const std::string& utf8Path) {
+    std::string rel = (utf8Path.rfind("sdmc:", 0) == 0) ? utf8Path.substr(5) : utf8Path;
+    while (rel.size() > 1 && rel.back() == '/') {
+        rel.pop_back();
+    }
+    std::vector<u16> out(rel.size() + 1, 0);
+    ssize_t len = utf8_to_utf16(out.data(), (const uint8_t*)rel.c_str(), rel.size());
+    if (len < 0) len = 0;
+    out[len] = 0;
+    out.resize((size_t)len + 1);
+    return out;
+}
+
+Result deleteDirKernelFast(const std::string& dirPath) {
+    if (!dirExists(dirPath.c_str())) return 0;
+
+    std::vector<u16> u16Path = utf8ToFsUtf16(dirPath);
+    FS_Path fsPath = { PATH_UTF16, (u32)(u16Path.size() * sizeof(u16)), u16Path.data() };
+
+    FS_Archive sdmcArchive = 0;
+    Result res = FSUSER_OpenArchive(&sdmcArchive, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""));
+    if (R_SUCCEEDED(res)) {
+        res = FSUSER_DeleteDirectoryRecursively(sdmcArchive, fsPath);
+        FSUSER_CloseArchive(sdmcArchive);
+    }
+    return res;
+}
+
+bool readLocaleFromDir(const std::string& dirPath, std::string& outFileName, std::vector<u8>& outData) {
     DIR* dir = opendir(dirPath.c_str());
     if (!dir) return false;
 
-    bool keptAny = false;
+    bool found = false;
     struct dirent* ent;
-    while ((ent = readdir(dir)) != NULL) {
+    while ((ent = readdir(dir)) != nullptr) {
         std::string name = ent->d_name;
-        if (name == "." || name == "..") continue;
-
-        std::string fullPath = dirPath + "/" + name;
-
-        if (keepLocale) {
-            std::string lowerName = name;
-            std::transform(lowerName.begin(), lowerName.end(), lowerName.begin(), ::tolower);
-            if (lowerName == "locale.txt") {
-                keptAny = true;
-                continue;
+        if (toLowerAscii(name) == "locale.txt") {
+            outFileName = name;
+            std::string localeFullPath = dirPath + "/" + name;
+            FILE* f = fopen(localeFullPath.c_str(), "rb");
+            if (f) {
+                fseek(f, 0, SEEK_END);
+                long sz = ftell(f);
+                fseek(f, 0, SEEK_SET);
+                if (sz >= 0 && sz <= 64 * 1024) {
+                    outData.resize((size_t)sz);
+                    if (sz > 0) fread(outData.data(), 1, (size_t)sz, f);
+                    found = true;
+                }
+                fclose(f);
             }
-        }
-
-        struct stat st;
-        if (stat(fullPath.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
-            cleanDirExceptLocale(fullPath, false);
-            rmdir(fullPath.c_str());
-        } else {
-            unlink(fullPath.c_str());
+            break;
         }
     }
     closedir(dir);
-
-    if (!keptAny) {
-        rmdir(dirPath.c_str());
-    }
-    return true;
+    return found;
 }
 
-void cleanLumaTitleDir(u64 titleId) {
+bool checkLumaTitleDir(const std::string& dirPath) {
+    DIR* dir = opendir(dirPath.c_str());
+    if (!dir) return false;
+
+    struct dirent* entry;
+    while ((entry = readdir(dir)) != nullptr) {
+        std::string name = entry->d_name;
+        if (name == "." || name == "..") continue;
+        if (toLowerAscii(name) != "locale.txt") {
+            closedir(dir);
+            return true;
+        }
+    }
+    closedir(dir);
+    return false;
+}
+
+bool lumaTitleDirHasOtherEntries(const std::string& titleId) {
+    std::string upperTid = toUpperAscii(titleId);
+    std::string lowerTid = toLowerAscii(titleId);
+
+    if (checkLumaTitleDir("sdmc:/luma/titles/" + upperTid)) return true;
+    if (upperTid != lowerTid) {
+        if (checkLumaTitleDir("sdmc:/luma/titles/" + lowerTid)) return true;
+    }
+    return false;
+}
+
+bool cleanLumaTitleDir(u64 titleId) {
     char upperTid[32];
     char lowerTid[32];
     snprintf(upperTid, sizeof(upperTid), "%016llX", (unsigned long long)titleId);
     snprintf(lowerTid, sizeof(lowerTid), "%016llx", (unsigned long long)titleId);
 
-    cleanDirExceptLocale(std::string("sdmc:/luma/titles/") + upperTid, true);
-    if (strcmp(upperTid, lowerTid) != 0) {
-        cleanDirExceptLocale(std::string("sdmc:/luma/titles/") + lowerTid, true);
+    std::string upperDir = std::string("sdmc:/luma/titles/") + upperTid;
+    std::string lowerDir = std::string("sdmc:/luma/titles/") + lowerTid;
+
+    bool hasLocale = false;
+    std::string actualLocaleName = "locale.txt";
+    std::vector<u8> localeData;
+
+    if (dirExists(upperDir.c_str())) {
+        hasLocale = readLocaleFromDir(upperDir, actualLocaleName, localeData);
     }
+    if (!hasLocale && upperDir != lowerDir && dirExists(lowerDir.c_str())) {
+        hasLocale = readLocaleFromDir(lowerDir, actualLocaleName, localeData);
+    }
+
+    bool ok1 = true;
+    bool ok2 = true;
+    if (dirExists(upperDir.c_str())) {
+        ok1 = R_SUCCEEDED(deleteDirKernelFast(upperDir));
+    }
+    if (upperDir != lowerDir && dirExists(lowerDir.c_str())) {
+        ok2 = R_SUCCEEDED(deleteDirKernelFast(lowerDir));
+    }
+
+    if (!ok1 || !ok2) {
+        return false;
+    }
+
+    if (hasLocale) {
+        ensureDirRecursive(upperDir);
+        FILE* f = fopen((upperDir + "/" + actualLocaleName).c_str(), "wb");
+        if (f) {
+            if (!localeData.empty()) {
+                fwrite(localeData.data(), 1, localeData.size(), f);
+            }
+            fclose(f);
+        }
+    }
+
+    return true;
 }
 
 bool deleteTitleOptions(u64 titleId, int mode, std::string& msg) {
-    // mode: 0 = Del All, 1 = Game + Ticket, 2 = Title & Folder Only (Keep Ticket)
+    // 0: All; 1: Title & Ticket; 2: Title; 3: Updates; 4: DLC; 5: Luma
     if (mode == 2) {
         Result resTitle = AM_DeleteTitle(MEDIATYPE_SD, titleId);
         if (R_FAILED(resTitle)) {
@@ -751,6 +889,31 @@ bool deleteTitleOptions(u64 titleId, int mode, std::string& msg) {
             return false;
         }
         msg = "Deleted Title (Ticket Kept)!";
+        return true;
+    }
+
+    u64 lowId = titleId & 0x00000000FFFFFFFFULL;
+    u64 updateTid = 0x0004000E00000000ULL | lowId;
+    u64 dlcTid    = 0x0004008C00000000ULL | lowId;
+
+    if (mode == 3) {
+        AM_DeleteTitle(MEDIATYPE_SD, updateTid);
+        AM_DeleteTicket(updateTid);
+        msg = "Deleted Updates!";
+        return true;
+    }
+    if (mode == 4) {
+        AM_DeleteTitle(MEDIATYPE_SD, dlcTid);
+        AM_DeleteTicket(dlcTid);
+        msg = "Deleted DLC!";
+        return true;
+    }
+    if (mode == 5) {
+        if (!cleanLumaTitleDir(titleId)) {
+            msg = "Failed to clean Luma!";
+            return false;
+        }
+        msg = "Cleaned Luma!";
         return true;
     }
 
@@ -764,10 +927,6 @@ bool deleteTitleOptions(u64 titleId, int mode, std::string& msg) {
     }
 
     if (mode == 0) {
-        u64 lowId = titleId & 0x00000000FFFFFFFFULL;
-        u64 updateTid = 0x0004000E00000000ULL | lowId;
-        u64 dlcTid    = 0x0004008C00000000ULL | lowId;
-
         AM_DeleteTitle(MEDIATYPE_SD, updateTid);
         AM_DeleteTicket(updateTid);
 
@@ -782,8 +941,6 @@ bool deleteTitleOptions(u64 titleId, int mode, std::string& msg) {
     }
     return true;
 }
-
-
 //6
 void renderUI(std::vector<GameEntry>& games, int cursor, SortMode sortMode, const std::string& filterKw, bool confirmDelete, const std::string& statusMsg) {
     u16 fbW = 0, fbH = 0;
@@ -847,21 +1004,50 @@ void renderUI(std::vector<GameEntry>& games, int cursor, SortMode sortMode, cons
     drawRect(fb, 8, 195, 384, 1, COL_GRAY);
 
     if (confirmDelete && !games.empty()) {
-        drawMedText(fb, 10, 201, "ID:" + games[cursor].titleIdStr, COL_YELLOW);
-        drawMedText(fb, 10, 221, "[X]All [Y]Title & Ticket [A]Title [B]Cancel", COL_RED, 390);
+        std::string extra;
+        std::string medText = "[X]All [Y]TitleTicket [A]Title";
+        if (games[cursor].hasUpdate) {
+            extra += "+U";
+            medText += " [L]U";
+        }
+        if (games[cursor].hasDlc) {
+            extra += " +D";
+            medText += " [R]D";
+        }
+        if (games[cursor].hasLuma) {
+            extra += " +Luma";
+            medText += " [S]Luma";
+        }
+        medText += " [B]Cancel";
+
+        int subMaxX = extra.empty() ? 388 : 254;
+        drawMedText(fb, 10, 201, "ID:" + games[cursor].titleIdStr, COL_YELLOW, subMaxX);
+        if (!extra.empty()) {
+            drawMedText(fb, 260, 201, extra, COL_YELLOW, 390);
+        }
+        drawMedText(fb, 10, 221, medText, COL_RED, 390);
     } else {
         if (!games.empty()) {
+            std::string extra;
+            if (games[cursor].hasUpdate) extra += "+U";
+            if (games[cursor].hasDlc)    extra += " +D";
+
             std::string subInfo = (sortMode == SORT_TID)
                 ? ("Name:" + games[cursor].name)
                 : ("ID:" + games[cursor].titleIdStr);
-            drawMedText(fb, 10, 201, subInfo, COL_GRAY, 388);
+
+            int subMaxX = extra.empty() ? 388 : 320;
+            drawMedText(fb, 10, 201, subInfo, COL_GRAY, subMaxX);
+            if (!extra.empty()) {
+                drawMedText(fb, 326, 201, extra, COL_YELLOW, 390);
+            }
         }
         if (!statusMsg.empty()) {
-            drawMedText(fb, 10, 221, statusMsg, COL_GREEN);
+            drawMedText(fb, 10, 221, statusMsg, COL_GREEN, 390);
         } else if (!filterKw.empty()) {
-            drawMedText(fb, 10, 221, "[A]Run [X]Del [L]Sort [R]Find [B]Clear", COL_WHITE);
+            drawMedText(fb, 10, 221, "[A]Run [X]Del [L]Sort [R]Find [B]Clear", COL_WHITE, 390);
         } else {
-            drawMedText(fb, 10, 221, "[A]Run [X]Del [L]Sort [R]Find [</>]Pg", COL_WHITE);
+            drawMedText(fb, 10, 221, "[A]Run [X]Del [L]Sort [R]Find [</>]Pg", COL_WHITE, 390);
         }
     }
 
@@ -891,27 +1077,46 @@ int main(int argc, char** argv) {
         u32 kDown = hidKeysDown();
         if (kDown & KEY_START) break;
 
-        if (confirmDelete) {
-            if (kDown & (KEY_X | KEY_Y | KEY_A)) {
+        if (confirmDelete && !games.empty()) {
+            u32 validDelKeys = KEY_X | KEY_Y | KEY_A;
+            if (games[cursor].hasUpdate) validDelKeys |= KEY_L;
+            if (games[cursor].hasDlc)    validDelKeys |= KEY_R;
+            if (games[cursor].hasLuma)   validDelKeys |= KEY_SELECT;
+
+            if (kDown & validDelKeys) {
                 int delMode = 0;
                 if (kDown & KEY_Y) delMode = 1;
                 else if (kDown & KEY_A) delMode = 2;
+                else if (kDown & KEY_L) delMode = 3;
+                else if (kDown & KEY_R) delMode = 4;
+                else if (kDown & KEY_SELECT) delMode = 5;
 
                 confirmDelete = false;
                 statusMsg = "Deleting, please wait...";
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
                 gspWaitForVBlank();
 
-                if (!games.empty() && deleteTitleOptions(games[cursor].titleId, delMode, statusMsg)) {
-                    u64 delTid = games[cursor].titleId;
-                    games.erase(games.begin() + cursor);
-                    allGames.erase(
-                        std::remove_if(allGames.begin(), allGames.end(),
-                            [delTid](const GameEntry& g) { return g.titleId == delTid; }),
-                        allGames.end()
-                    );
-                    saveNameCache(allGames);
-                    if (cursor >= (int)games.size() && cursor > 0) cursor--;
+                u64 targetTid = games[cursor].titleId;
+                if (deleteTitleOptions(targetTid, delMode, statusMsg)) {
+                    if (delMode == 0 || delMode == 1 || delMode == 2) {
+                        games.erase(games.begin() + cursor);
+                        allGames.erase(
+                            std::remove_if(allGames.begin(), allGames.end(),
+                                [targetTid](const GameEntry& g) { return g.titleId == targetTid; }),
+                            allGames.end()
+                        );
+                        saveNameCache(allGames);
+                        if (cursor >= (int)games.size() && cursor > 0) cursor--;
+                    } else if (delMode == 3) {
+                        games[cursor].hasUpdate = false;
+                        for (auto& g : allGames) if (g.titleId == targetTid) g.hasUpdate = false;
+                    } else if (delMode == 4) {
+                        games[cursor].hasDlc = false;
+                        for (auto& g : allGames) if (g.titleId == targetTid) g.hasDlc = false;
+                    } else if (delMode == 5) {
+                        games[cursor].hasLuma = false;
+                        for (auto& g : allGames) if (g.titleId == targetTid) g.hasLuma = false;
+                    }
                 }
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
             } else if (kDown & KEY_B) {
@@ -960,66 +1165,74 @@ int main(int argc, char** argv) {
                         if (hasAnyUnloadedName(allGames)) {
                             statusMsg = "Caching names, please wait...";
                             renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-                            gspWaitForVBlank();
-                        }
-                        ensureAllSMDHLoaded(allGames);
-                    }
-                    filterKw = kw;
-                    games = buildFilteredGames(allGames, filterKw);
-                    cursor = 0;
-                    if (filterKw.empty()) {
-                        statusMsg = "Filter cleared.";
-                    } else if (games.empty()) {
-                        statusMsg = "No matches: " + filterKw;
-                    } else {
-                        statusMsg = "Matched " + std::to_string(games.size()) + " game(s).";
-                    }
-                } else {
-                    statusMsg = "Search canceled.";
-                }
-                renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-            } else if ((kDown & KEY_B) && !filterKw.empty()) {
-                filterKw.clear();
-                games = allGames;
-                cursor = 0;
-                statusMsg = "Filter cleared.";
-                renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-            } else if ((kDown & KEY_A) && !games.empty()) {
-                if (g_nameCacheDirty) {
-                    saveNameCache(allGames);
-                }
-                statusMsg = "Launching...";
-                renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-                gspWaitForVBlank();
-
-                if (R_SUCCEEDED(amRes)) {
-                    amExit();
-                    amRes = -1;
-                }
-
-                if (launchTitle(games[cursor].titleId, statusMsg)) {
-                    while (aptMainLoop()) {
-                        gspWaitForVBlank();
-                    }
-                    break;
-                } else {
-                    amRes = amInit();
-                    renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-                }
-            } else if ((kDown & KEY_X) && !games.empty()) {
-                confirmDelete = true;
-                statusMsg.clear();
-                renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-            }
-        }
-        gspWaitForVBlank();
-    }
-
-    if (g_nameCacheDirty) {
-        saveNameCache(allGames);
-    }
-
-    if (R_SUCCEEDED(amRes)) amExit();
-    gfxExit();
-    return 0;
+gspWaitForVBlank();
+}
+ensureAllSMDHLoaded(allGames);
+}
+filterKw = kw;
+games = buildFilteredGames(allGames, filterKw);
+cursor = 0;
+if (filterKw.empty()) {
+statusMsg = "Filter cleared.";
+} else if (games.empty()) {
+statusMsg = "No matches: " + filterKw;
+} else {
+statusMsg = "Matched " + std::to_string(games.size()) + " game(s).";
+}
+} else {
+statusMsg = "Search canceled.";
+}
+renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
+} else if ((kDown & KEY_B) && !filterKw.empty()) {
+filterKw.clear();
+games = allGames;
+cursor = 0;
+statusMsg = "Filter cleared.";
+renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
+} else if ((kDown & KEY_A) && !games.empty()) {
+if (g_nameCacheDirty) {
+saveNameCache(allGames);
+}
+statusMsg = "Launching...";
+renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
+gspWaitForVBlank();
+if (R_SUCCEEDED(amRes)) {
+amExit();
+amRes = -1;
+}
+if (launchTitle(games[cursor].titleId, statusMsg)) {
+while (aptMainLoop()) {
+gspWaitForVBlank();
+}
+break;
+} else {
+amRes = amInit();
+renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
+}
+} else if ((kDown & KEY_X) && !games.empty()) {
+if (!games[cursor].lumaChecked) {
+bool hasL = lumaTitleDirHasOtherEntries(games[cursor].titleIdStr);
+games[cursor].hasLuma = hasL;
+games[cursor].lumaChecked = true;
+u64 targetTid = games[cursor].titleId;
+for (auto& g : allGames) {
+if (g.titleId == targetTid) {
+g.hasLuma = hasL;
+g.lumaChecked = true;
+}
+}
+}
+confirmDelete = true;
+statusMsg.clear();
+renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
+}
+}
+gspWaitForVBlank();
+}
+if (g_nameCacheDirty) {
+saveNameCache(allGames);
+}
+if (R_SUCCEEDED(amRes)) amExit();
+gfxExit();
+return 0;
 }
