@@ -18,20 +18,20 @@ static const int SCREEN_H = 240;
 
 struct Color { u8 r, g, b; };
 
-static const Color COL_BG      = { 18,  22,  30};
-static const Color COL_WHITE   = {240, 240, 240};
-static const Color COL_CYAN    = { 80, 220, 255};
-static const Color COL_GREEN   = { 80, 240, 120};
-static const Color COL_YELLOW  = {255, 220,  60};
-static const Color COL_GRAY    = {140, 150, 165};
-static const Color COL_RED     = {255,  90,  90};
-static const Color COL_SEL_BG  = { 40,  55,  80};
-static const Color COL_WARN_BG = { 90,  25,  25};
+static const Color COL_BG = { 18,  22,  30 };
+static const Color COL_WHITE = { 240, 240, 240 };
+static const Color COL_CYAN = { 80, 220, 255 };
+static const Color COL_GREEN = { 80, 240, 120 };
+static const Color COL_YELLOW = { 255, 220,  60 };
+static const Color COL_GRAY = { 140, 150, 165 };
+static const Color COL_RED = { 255,  90,  90 };
+static const Color COL_SEL_BG = { 40,  55,  80 };
+static const Color COL_WARN_BG = { 90,  25,  25 };
 
 enum SortMode {
-    SORT_RECENT  = 0,
-    SORT_NAME    = 1,
-    SORT_TID     = 2,
+    SORT_RECENT = 0,
+    SORT_NAME = 1,
+    SORT_TID = 2,
     SORT_INSTALL = 3
 };
 
@@ -69,7 +69,8 @@ inline void blendPixel(u8* fb, int px, int py, Color c, u8 alpha) {
         fb[idx + 0] = c.b;
         fb[idx + 1] = c.g;
         fb[idx + 2] = c.r;
-    } else {
+    }
+    else {
         u32 a = alpha;
         u32 inv = 255 - a;
         fb[idx + 0] = (u8)((c.b * a + fb[idx + 0] * inv) / 255);
@@ -87,9 +88,9 @@ void drawSysGlyph(u8* fb, int dstX, int dstY, const fontGlyphPos_s& gpos, Color 
     int sheetH = tglp->sheetHeight;
     if (sheetW <= 0 || sheetH <= 0) return;
 
-    int srcX0 = (int)(gpos.texcoord.left   * sheetW + 0.5f);
-    int srcX1 = (int)(gpos.texcoord.right  * sheetW + 0.5f);
-    int srcY0 = (int)((1.0f - gpos.texcoord.top)    * sheetH + 0.5f);
+    int srcX0 = (int)(gpos.texcoord.left * sheetW + 0.5f);
+    int srcX1 = (int)(gpos.texcoord.right * sheetW + 0.5f);
+    int srcY0 = (int)((1.0f - gpos.texcoord.top) * sheetH + 0.5f);
     int srcY1 = (int)((1.0f - gpos.texcoord.bottom) * sheetH + 0.5f);
 
     if (srcX0 > srcX1) std::swap(srcX0, srcX1);
@@ -204,8 +205,8 @@ void drawMedText(u8* fb, int x, int y, const std::string& text, Color c, int max
 void drawSmallIcon(u8* fb, int dstX, int dstY, const u16* iconData, bool hasIcon) {
     const int iconSize = 24;
     if (!hasIcon || !iconData) {
-        drawRect(fb, dstX, dstY, iconSize, iconSize, {55, 65, 85});
-        drawRect(fb, dstX + 2, dstY + 2, iconSize - 4, iconSize - 4, {35, 42, 56});
+        drawRect(fb, dstX, dstY, iconSize, iconSize, { 55, 65, 85 });
+        drawRect(fb, dstX + 2, dstY + 2, iconSize - 4, iconSize - 4, { 35, 42, 56 });
         return;
     }
 
@@ -237,8 +238,8 @@ void drawSmallIcon(u8* fb, int dstX, int dstY, const u16* iconData, bool hasIcon
             u16 rgb565 = iconData[tileIdx * 64 + inTile];
 
             u8 r = (u8)(((rgb565 >> 11) & 0x1F) * 255 / 31);
-            u8 g = (u8)(((rgb565 >> 5)  & 0x3F) * 255 / 63);
-            u8 b = (u8)(( rgb565        & 0x1F) * 255 / 31);
+            u8 g = (u8)(((rgb565 >> 5) & 0x3F) * 255 / 63);
+            u8 b = (u8)((rgb565 & 0x1F) * 255 / 31);
 
             int idx = (px * SCREEN_H + (SCREEN_H - 1 - py)) * 3;
             fb[idx + 0] = b;
@@ -268,23 +269,28 @@ std::string decodeUtf16LeToUtf8(const u8* rawBytes, size_t maxChars) {
             if (low >= 0xDC00 && low <= 0xDFFF) {
                 cp = 0x10000 + (((u32)(ch - 0xD800) << 10) | (u32)(low - 0xDC00));
                 i++;
-            } else {
+            }
+            else {
                 continue;
             }
-        } else if (ch >= 0xDC00 && ch <= 0xDFFF) {
+        }
+        else if (ch >= 0xDC00 && ch <= 0xDFFF) {
             continue;
         }
 
         if (cp < 0x80) {
             out.push_back((char)cp);
-        } else if (cp < 0x800) {
+        }
+        else if (cp < 0x800) {
             out.push_back((char)(0xC0 | (cp >> 6)));
             out.push_back((char)(0x80 | (cp & 0x3F)));
-        } else if (cp < 0x10000) {
+        }
+        else if (cp < 0x10000) {
             out.push_back((char)(0xE0 | (cp >> 12)));
             out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
             out.push_back((char)(0x80 | (cp & 0x3F)));
-        } else {
+        }
+        else {
             out.push_back((char)(0xF0 | (cp >> 18)));
             out.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
             out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
@@ -422,23 +428,26 @@ void sortGameList(std::vector<GameEntry>& games, SortMode mode) {
     if (mode == SORT_RECENT) {
         std::sort(games.begin(), games.end(), [](const GameEntry& a, const GameEntry& b) {
             return a.recentIndex < b.recentIndex;
-        });
-    } else if (mode == SORT_NAME) {
+            });
+    }
+    else if (mode == SORT_NAME) {
         ensureAllSMDHLoaded(games);
         std::sort(games.begin(), games.end(), [](const GameEntry& a, const GameEntry& b) {
             std::string la = toLowerAscii(a.name);
             std::string lb = toLowerAscii(b.name);
             if (la != lb) return la < lb;
             return a.titleId < b.titleId;
-        });
-    } else if (mode == SORT_TID) {
+            });
+    }
+    else if (mode == SORT_TID) {
         std::sort(games.begin(), games.end(), [](const GameEntry& a, const GameEntry& b) {
             return a.titleId < b.titleId;
-        });
-    } else if (mode == SORT_INSTALL) {
+            });
+    }
+    else if (mode == SORT_INSTALL) {
         std::sort(games.begin(), games.end(), [](const GameEntry& a, const GameEntry& b) {
             return a.installIndex < b.installIndex;
-        });
+            });
     }
 }
 
@@ -448,7 +457,7 @@ std::vector<GameEntry> buildFilteredGames(const std::vector<GameEntry>& allGames
     std::vector<GameEntry> filtered;
     for (const auto& g : allGames) {
         std::string lowerName = toLowerAscii(g.name);
-        std::string lowerTid  = toLowerAscii(g.titleIdStr);
+        std::string lowerTid = toLowerAscii(g.titleIdStr);
         if (lowerName.find(lowerKw) != std::string::npos ||
             lowerTid.find(lowerKw) != std::string::npos) {
             filtered.push_back(g);
@@ -459,7 +468,7 @@ std::vector<GameEntry> buildFilteredGames(const std::vector<GameEntry>& allGames
 
 bool promptSearchKeyword(std::string& outKw) {
     SwkbdState swkbd;
-    char inputBuf[128] = {0};
+    char inputBuf[128] = { 0 };
 
     swkbdInit(&swkbd, SWKBD_TYPE_QWERTY, 2, 64);
     swkbdSetHintText(&swkbd, "Keyword (or leave empty for ALL games)");
@@ -527,10 +536,11 @@ std::vector<GameEntry> loadRecentGames() {
             for (u32 i = 0; i < readCount; ++i) {
                 u64 tid = tids[i];
                 u32 highId = (u32)(tid >> 32);
-                u32 lowId  = (u32)(tid & 0xFFFFFFFFULL);
+                u32 lowId = (u32)(tid & 0xFFFFFFFFULL);
                 if (highId == 0x0004000EULL) {
                     updateLowIds.insert(lowId);
-                } else if (highId == 0x0004008CULL) {
+                }
+                else if (highId == 0x0004008CULL) {
                     dlcLowIds.insert(lowId);
                 }
             }
@@ -553,10 +563,12 @@ std::vector<GameEntry> loadRecentGames() {
                     if (entry.hasCustomName) {
                         entry.name = customNames[tidStr];
                         entry.nameLoaded = true;
-                    } else if (cachedNames.count(tidStr) > 0) {
+                    }
+                    else if (cachedNames.count(tidStr) > 0) {
                         entry.name = cachedNames[tidStr];
                         entry.nameLoaded = true;
-                    } else {
+                    }
+                    else {
                         entry.name = tidStr;
                         entry.nameLoaded = false;
                     }
@@ -613,7 +625,7 @@ std::vector<GameEntry> loadRecentGames() {
 
                                     if ((tid >> 32) == 0x00040000ULL && installedMap.count(tid)) {
                                         u32 w1 = 0, w2 = 0, w3 = 0, w4 = 0;
-                                        memcpy(&w1, buf.data() + offset + 8,  sizeof(u32));
+                                        memcpy(&w1, buf.data() + offset + 8, sizeof(u32));
                                         memcpy(&w2, buf.data() + offset + 12, sizeof(u32));
                                         memcpy(&w3, buf.data() + offset + 16, sizeof(u32));
                                         memcpy(&w4, buf.data() + offset + 20, sizeof(u32));
@@ -675,7 +687,8 @@ std::vector<GameEntry> loadRecentGames() {
                 addedSet.insert(tid);
             }
         }
-    } else {
+    }
+    else {
         char buf[32];
         snprintf(buf, sizeof(buf), "NoExt:%08lX", archRes);
         g_ptmStatus = std::string(buf);
@@ -894,7 +907,7 @@ bool deleteTitleOptions(u64 titleId, int mode, std::string& msg) {
 
     u64 lowId = titleId & 0x00000000FFFFFFFFULL;
     u64 updateTid = 0x0004000E00000000ULL | lowId;
-    u64 dlcTid    = 0x0004008C00000000ULL | lowId;
+    u64 dlcTid = 0x0004008C00000000ULL | lowId;
 
     if (mode == 3) {
         AM_DeleteTitle(MEDIATYPE_SD, updateTid);
@@ -936,7 +949,8 @@ bool deleteTitleOptions(u64 titleId, int mode, std::string& msg) {
         cleanLumaTitleDir(titleId);
 
         msg = "Deleted Game, Upd, DLC & Luma!";
-    } else {
+    }
+    else {
         msg = "Deleted Game & Ticket!";
     }
     return true;
@@ -955,10 +969,11 @@ void renderUI(std::vector<GameEntry>& games, int cursor, SortMode sortMode, cons
     char headerBuf[96];
     if (!filterKw.empty()) {
         snprintf(headerBuf, sizeof(headerBuf), "Found (%d/%d) [%s] \"%s\"",
-                 games.empty() ? 0 : cursor + 1, (int)games.size(), sortLabel, filterKw.c_str());
-    } else {
+            games.empty() ? 0 : cursor + 1, (int)games.size(), sortLabel, filterKw.c_str());
+    }
+    else {
         snprintf(headerBuf, sizeof(headerBuf), "Games (%d/%d) [%s] %s",
-                 games.empty() ? 0 : cursor + 1, (int)games.size(), sortLabel, g_ptmStatus.c_str());
+            games.empty() ? 0 : cursor + 1, (int)games.size(), sortLabel, g_ptmStatus.c_str());
     }
 
     drawMedText(fb, 10, 5, headerBuf, COL_CYAN, 390);
@@ -966,7 +981,8 @@ void renderUI(std::vector<GameEntry>& games, int cursor, SortMode sortMode, cons
 
     if (games.empty()) {
         drawMedText(fb, 20, 95, filterKw.empty() ? "No SD Games Found." : "No Matching Games.", COL_GRAY);
-    } else {
+    }
+    else {
         int maxVisible = 6;
         int startIdx = 0;
         if (cursor >= maxVisible) startIdx = cursor - maxVisible + 1;
@@ -1026,7 +1042,8 @@ void renderUI(std::vector<GameEntry>& games, int cursor, SortMode sortMode, cons
             drawMedText(fb, 260, 201, extra, COL_YELLOW, 390);
         }
         drawMedText(fb, 10, 221, medText, COL_RED, 390);
-    } else {
+    }
+    else {
         if (!games.empty()) {
             std::string extra;
             if (games[cursor].hasUpdate) extra += "+U";
@@ -1044,9 +1061,11 @@ void renderUI(std::vector<GameEntry>& games, int cursor, SortMode sortMode, cons
         }
         if (!statusMsg.empty()) {
             drawMedText(fb, 10, 221, statusMsg, COL_GREEN, 390);
-        } else if (!filterKw.empty()) {
+        }
+        else if (!filterKw.empty()) {
             drawMedText(fb, 10, 221, "[A]Run [X]Del [L]Sort [R]Find [B]Clear", COL_WHITE, 390);
-        } else {
+        }
+        else {
             drawMedText(fb, 10, 221, "[A]Run [X]Del [L]Sort [R]Find [</>]Pg", COL_WHITE, 390);
         }
     }
@@ -1107,19 +1126,23 @@ int main(int argc, char** argv) {
                         );
                         saveNameCache(allGames);
                         if (cursor >= (int)games.size() && cursor > 0) cursor--;
-                    } else if (delMode == 3) {
+                    }
+                    else if (delMode == 3) {
                         games[cursor].hasUpdate = false;
                         for (auto& g : allGames) if (g.titleId == targetTid) g.hasUpdate = false;
-                    } else if (delMode == 4) {
+                    }
+                    else if (delMode == 4) {
                         games[cursor].hasDlc = false;
                         for (auto& g : allGames) if (g.titleId == targetTid) g.hasDlc = false;
-                    } else if (delMode == 5) {
+                    }
+                    else if (delMode == 5) {
                         games[cursor].hasLuma = false;
                         for (auto& g : allGames) if (g.titleId == targetTid) g.hasLuma = false;
                     }
                 }
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-            } else if (kDown & KEY_B) {
+            }
+            else if (kDown & KEY_B) {
                 confirmDelete = false;
                 statusMsg = "Canceled.";
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
@@ -1130,19 +1153,23 @@ int main(int argc, char** argv) {
                 cursor = (cursor - 1 + (int)games.size()) % (int)games.size();
                 statusMsg.clear();
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-            } else if ((kDown & KEY_DOWN) && !games.empty()) {
+            }
+            else if ((kDown & KEY_DOWN) && !games.empty()) {
                 cursor = (cursor + 1) % (int)games.size();
                 statusMsg.clear();
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-            } else if ((kDown & KEY_LEFT) && !games.empty()) {
+            }
+            else if ((kDown & KEY_LEFT) && !games.empty()) {
                 cursor = std::max(0, cursor - 6);
                 statusMsg.clear();
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-            } else if ((kDown & KEY_RIGHT) && !games.empty()) {
+            }
+            else if ((kDown & KEY_RIGHT) && !games.empty()) {
                 cursor = std::min((int)games.size() - 1, cursor + 6);
                 statusMsg.clear();
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-            } else if ((kDown & KEY_L) && !allGames.empty()) {
+            }
+            else if ((kDown & KEY_L) && !allGames.empty()) {
                 SortMode nextMode = (SortMode)(((int)sortMode + 1) % 4);
                 if (nextMode == SORT_NAME && hasAnyUnloadedName(allGames)) {
                     statusMsg = "Caching names, please wait...";
@@ -1158,81 +1185,89 @@ int main(int argc, char** argv) {
                 else if (sortMode == SORT_TID) statusMsg = "Sorted by Title ID.";
                 else statusMsg = "Sorted by Install Time.";
                 renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-            } else if ((kDown & KEY_R) && !allGames.empty()) {
+            }
+            else if ((kDown & KEY_R) && !allGames.empty()) {
                 std::string kw;
                 if (promptSearchKeyword(kw)) {
                     if (!kw.empty()) {
                         if (hasAnyUnloadedName(allGames)) {
                             statusMsg = "Caching names, please wait...";
                             renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-gspWaitForVBlank();
-}
-ensureAllSMDHLoaded(allGames);
-}
-filterKw = kw;
-games = buildFilteredGames(allGames, filterKw);
-cursor = 0;
-if (filterKw.empty()) {
-statusMsg = "Filter cleared.";
-} else if (games.empty()) {
-statusMsg = "No matches: " + filterKw;
-} else {
-statusMsg = "Matched " + std::to_string(games.size()) + " game(s).";
-}
-} else {
-statusMsg = "Search canceled.";
-}
-renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-} else if ((kDown & KEY_B) && !filterKw.empty()) {
-filterKw.clear();
-games = allGames;
-cursor = 0;
-statusMsg = "Filter cleared.";
-renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-} else if ((kDown & KEY_A) && !games.empty()) {
-if (g_nameCacheDirty) {
-saveNameCache(allGames);
-}
-statusMsg = "Launching...";
-renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-gspWaitForVBlank();
-if (R_SUCCEEDED(amRes)) {
-amExit();
-amRes = -1;
-}
-if (launchTitle(games[cursor].titleId, statusMsg)) {
-while (aptMainLoop()) {
-gspWaitForVBlank();
-}
-break;
-} else {
-amRes = amInit();
-renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-}
-} else if ((kDown & KEY_X) && !games.empty()) {
-if (!games[cursor].lumaChecked) {
-bool hasL = lumaTitleDirHasOtherEntries(games[cursor].titleIdStr);
-games[cursor].hasLuma = hasL;
-games[cursor].lumaChecked = true;
-u64 targetTid = games[cursor].titleId;
-for (auto& g : allGames) {
-if (g.titleId == targetTid) {
-g.hasLuma = hasL;
-g.lumaChecked = true;
-}
-}
-}
-confirmDelete = true;
-statusMsg.clear();
-renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
-}
-}
-gspWaitForVBlank();
-}
-if (g_nameCacheDirty) {
-saveNameCache(allGames);
-}
-if (R_SUCCEEDED(amRes)) amExit();
-gfxExit();
-return 0;
+                            gspWaitForVBlank();
+                        }
+                        ensureAllSMDHLoaded(allGames);
+                    }
+                    filterKw = kw;
+                    games = buildFilteredGames(allGames, filterKw);
+                    cursor = 0;
+                    if (filterKw.empty()) {
+                        statusMsg = "Filter cleared.";
+                    }
+                    else if (games.empty()) {
+                        statusMsg = "No matches: " + filterKw;
+                    }
+                    else {
+                        statusMsg = "Matched " + std::to_string(games.size()) + " game(s).";
+                    }
+                }
+                else {
+                    statusMsg = "Search canceled.";
+                }
+                renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
+            }
+            else if ((kDown & KEY_B) && !filterKw.empty()) {
+                filterKw.clear();
+                games = allGames;
+                cursor = 0;
+                statusMsg = "Filter cleared.";
+                renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
+            }
+            else if ((kDown & KEY_A) && !games.empty()) {
+                if (g_nameCacheDirty) {
+                    saveNameCache(allGames);
+                }
+                statusMsg = "Launching...";
+                renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
+                gspWaitForVBlank();
+                if (R_SUCCEEDED(amRes)) {
+                    amExit();
+                    amRes = -1;
+                }
+                if (launchTitle(games[cursor].titleId, statusMsg)) {
+                    while (aptMainLoop()) {
+                        gspWaitForVBlank();
+                    }
+                    break;
+                }
+                else {
+                    amRes = amInit();
+                    renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
+                }
+            }
+            else if ((kDown & KEY_X) && !games.empty()) {
+                if (!games[cursor].lumaChecked) {
+                    bool hasL = lumaTitleDirHasOtherEntries(games[cursor].titleIdStr);
+                    games[cursor].hasLuma = hasL;
+                    games[cursor].lumaChecked = true;
+                    u64 targetTid = games[cursor].titleId;
+                    for (auto& g : allGames) {
+                        if (g.titleId == targetTid) {
+                            g.hasLuma = hasL;
+                            g.lumaChecked = true;
+                        }
+                    }
+                }
+                confirmDelete = true;
+                statusMsg.clear();
+                renderUI(games, cursor, sortMode, filterKw, confirmDelete, statusMsg);
+            }
+        }
+        gspWaitForVBlank();
+    }
+    if (g_nameCacheDirty) {
+        saveNameCache(allGames);
+    }
+    if (R_SUCCEEDED(amRes)) amExit();
+    gfxExit();
+    return 0;
 }
