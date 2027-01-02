@@ -9,13 +9,16 @@ A fast, lightweight Nintendo 3DS homebrew application built with `libctru` for b
 
 ### ✨ Features
 
+- **Bilingual UI (`[SELECT]` Switch & Persistent Config)**:
+  - Supports both **Simplified Chinese** (default) and **English** interfaces rendered via the 3DS shared system font.
+  - Press **`SELECT`** on the main list screen to toggle between Chinese and English on the fly—your preference is automatically saved to `sdmc:/3ds/rtm_lang.ini` (`LANG=ZH` / `LANG=EN`).
 - **4 Sorting Modes (`[L]`)**:
   - **Recent (`[Recent]`)**: Default mode on startup; sorts games by last played time read from the system activity log (`PTM` extdata).
   - **Name (`[Name]`)**: Sorts games alphabetically by title name (supports custom names in `sdmc:/3ds/titles.txt` and cached SMDH metadata).
   - **Title ID (`[ID]`)**: Sorts games by 16-digit Title ID and displays Title IDs directly in the main list (with game names shown in the footer).
   - **Install Time (`[Install]`)**: Sorts games by installation order with the most recently installed titles listed first.
 - **Instant Search & Filter (`[R]`)**:
-  - Press `R` to open the 3DS software keyboard (`swkbd`) and filter the list by **Game Name** (case-insensitive) or **Title ID**.
+  - Press `R` to open the 3DS software keyboard (`swkbd`, automatically switches to standard IME with predictive input in Chinese mode, or QWERTY layout in English mode) and filter the list by **Game Name** (case-insensitive) or **Title ID**.
   - Press `B` (or submit an empty search) to clear the filter and return to the full game list.
 - **Fast Lazy-Loading & Local Name Cache**:
   - Renders 24x24 game icons and native system shared fonts smoothly with on-demand SMDH loading, displays `+U` (Update) / `+D` (DLC) / `+Luma` (Luma mods/patches) badges in the footer, and automatically caches game titles to `sdmc:/3ds/name_cache.txt`.
@@ -35,6 +38,7 @@ A fast, lightweight Nintendo 3DS homebrew application built with `libctru` for b
 - **A**: Launch the selected game directly.
 - **L**: Cycle sort mode (`Recent` → `Name` → `ID` → `Install`) and reset the cursor to the top.
 - **R**: Search and filter games by Name or Title ID.
+- **SELECT**: Toggle UI language between **Simplified Chinese** and **English** (saved automatically to `sdmc:/3ds/rtm_lang.ini`).
 - **B**: Clear the active search filter and restore the full list.
 - **X**: Enter delete confirmation for the selected game.
 - **START**: Exit back to the Homebrew Launcher or HOME Menu.
@@ -68,17 +72,21 @@ make
 ```
 
 ---
+
 ## 简体中文
 
 ### ✨ 项目特点
 
+- **中英双语界面与配置记忆（`[SELECT]` 键实时切换）**:
+  - 接入 3DS 原生系统共享字库渲染高清中文界面，默认启动为**简体中文**。
+  - 在主列表界面按 **`SELECT`** 键可随时在**简体中文**与**英文**之间无缝切换，语言偏好会自动写入 `sdmc:/3ds/rtm_lang.ini`（`LANG=ZH` / `LANG=EN`）持久保存。
 - **4 种排序方式（`[L]` 键）**:
-  - **Recent（`[Recent]`）**: 启动默认模式，读取系统游玩记录（`PTM` extdata）按最后游玩时间倒序排列。
-  - **Name（`[Name]`）**: 按游戏名称字母顺序排序（支持 `sdmc:/3ds/titles.txt` 自定义别名与 SMDH 多语言标题）。
-  - **Title ID（`[ID]`）**: 按 16 位 Title ID 排序，并在主列表中直接显示 Title ID（底部信息栏同步显示游戏名称）。
-  - **Install Time（`[Install]`）**: 按游戏安装时间倒序排列（最新安装的游戏排在最前面）。
+  - **最近 / Recent（`[最近]` / `[Recent]`）**: 启动默认模式，读取系统游玩记录（`PTM` extdata）按最后游玩时间倒序排列。
+  - **名称 / Name（`[名称]` / `[Name]`）**: 按游戏名称字母顺序排序（支持 `sdmc:/3ds/titles.txt` 自定义别名与 SMDH 多语言标题）。
+  - **编号 / Title ID（`[编号]` / `[ID]`）**: 按 16 位 Title ID 排序，并在主列表中直接显示 Title ID（底部信息栏同步显示游戏名称）。
+  - **安装 / Install Time（`[安装]` / `[Install]`）**: 按游戏安装时间倒序排列（最新安装的游戏排在最前面）。
 - **关键词搜索与结果过滤（`[R]` 键）**:
-  - 按 `R` 键调出 3DS 系统原生软键盘（`swkbd`），输入**游戏名称**（不区分大小写）或 **Title ID** 过滤并仅显示匹配的游戏列表。
+  - 按 `R` 键调出 3DS 系统原生软键盘（中文模式下自动启用标准系统输入法与联想输入，支持直接输入中文搜索；英文模式下使用 QWERTY 英文键盘），输入**游戏名称**（不区分大小写）或 **Title ID** 过滤并仅显示匹配的游戏列表。
   - 按 `B` 键（或提交空搜索词）即可清空搜索过滤并恢复完整列表。
 - **懒加载高速界面与本地名称缓存**:
   - 支持 24×24 游戏图标与 3DS 系统共享字库渲染，采用按需懒加载机制，底部状态栏醒目展示 `+U`（更新补丁）/ `+D`（DLC）/ `+Luma`（Luma 汉化补丁/金手指等文件）标识，并自动将游戏名称缓存至 `sdmc:/3ds/name_cache.txt`。
@@ -96,8 +104,9 @@ make
 - **十字键 上 / 下**: 上下移动光标（支持首尾循环）。
 - **十字键 左 / 右**: 上下翻页（每次跳转 6 项）。
 - **A 键**: 直接启动选中的游戏。
-- **L 键**: 循环切换排序方式（`Recent` → `Name` → `ID` → `Install`），并将光标重置到第一行。
+- **L 键**: 循环切换排序方式（`最近` → `名称` → `编号` → `安装`），并将光标重置到第一行。
 - **R 键**: 调出系统软键盘，输入游戏名称或 Title ID 进行搜索过滤。
+- **SELECT 键**: 在**简体中文**与**英文**界面之间实时切换，并将设置保存至 `sdmc:/3ds/rtm_lang.ini`。
 - **B 键**: 清空当前搜索过滤，恢复完整游戏列表。
 - **X 键**: 进入选中游戏的删除确认状态。
 - **START 键**: 退出程序返回 Homebrew Launcher 或桌面。
@@ -129,3 +138,4 @@ make
 ```bash
 make
 ```
+
