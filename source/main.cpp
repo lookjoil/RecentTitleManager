@@ -825,8 +825,7 @@ std::vector<GameEntry> loadRecentGames() {
             addedSet.insert(item.second);
         }
 
-        g_ptmStatus = "Log:" + std::to_string(sortedPlayed.size()) +
-                      "/" + std::to_string(totalScanned);
+        //g_ptmStatus = "Log:" + std::to_string(sortedPlayed.size()) + "/" + std::to_string(totalScanned);
 
         for (int i = (int)installedOrder.size() - 1; i >= 0; --i) {
             u64 tid = installedOrder[i];
