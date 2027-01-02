@@ -120,7 +120,7 @@ static const UiStrings STR_ZH = {
     "未检测到 SD 卡游戏。",
     "未找到匹配的游戏。",
     "名称:",
-    "[X]全部 [Y]游戏+票 [A]仅游戏",
+    "[X]全部 [Y]游戏+票据 [A]仅游戏",
     " [L]U", " [B]取消",
     "[A]启动 [X]删除 [L]排序 [R]搜索 [B]清除",
     "[A]启动 [X]删除 [L]排序 [R]搜索 [SEL]英/中",
@@ -1131,7 +1131,7 @@ void renderUI(std::vector<GameEntry>& games, int cursor,
         }
         if (games[cursor].hasLuma) {
             extra += " +Luma";
-            medText += " [S]Luma";
+            medText += " [SEL]Luma";
         }
         medText += tr().delCancelTag;
 
